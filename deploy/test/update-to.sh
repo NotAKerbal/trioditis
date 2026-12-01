@@ -26,9 +26,6 @@ cp "$repo/deploy/install/update.sh" "$root/deploy/install/update.sh"
 cat >"$root/deploy/install/install.sh" <<'EOF'
 #!/bin/sh
 # A stub installer: records its options, fails once if asked to, and sets the installed version.
-# It takes the options the real one does for an update (update.sh checks a commit's installer has
-# --update-backup).
-for option; do case "$option" in --update-backup) ;; esac; done
 here=$(cd "$(dirname "$0")/.." && pwd)
 echo "$*" >>"$here/../install.log"
 if [ -e "$here/../install.fail" ]; then rm -f "$here/../install.fail"; exit 1; fi
@@ -131,6 +128,13 @@ count=$(backup_count)
 [ "$(update_value phase)" = installing ] && [ -d "$backup" ] && grep -qx state=active "$root/deploy/.bridge-hold" &&
   check ok "it stays at phase=installing, with its backup, the bridges held" || check fail "it stays at phase=installing"
 trioditis start >/dev/null 2>&1 && check fail "deploy/trioditis start is refused meanwhile" || check ok "deploy/trioditis start is refused meanwhile"
+# A backup taken meanwhile (by hand, or a restore's own copy of the server first) leaves
+# deploy/.last-backup naming the update's, which --resume and --update-backup check.
+cp "$root/deploy/.last-backup" "$root/last.before"
+trioditis backup "$backups" >/dev/null 2>&1
+count=$(backup_count)
+cmp -s "$root/deploy/.last-backup" "$root/last.before" && check ok "a backup taken meanwhile leaves deploy/.last-backup naming the update's" ||
+  check fail "a backup taken meanwhile leaves deploy/.last-backup naming the update's ($(cat "$root/deploy/.last-backup"))"
 trioditis update --cancel >/dev/null 2>&1 && check fail "--cancel is refused once there's a backup" || check ok "--cancel is refused once there's a backup"
 trioditis update --to "$b" --resume >"$root/out" 2>&1 && check ok "--resume succeeds" || { check fail "--resume succeeds"; tail -3 "$root/out" >&2; }
 [ "$(backup_count)" = "$count" ] && [ "$(tail -1 "$root/install.log")" = "--no-setup-link --update-backup $backup" ] &&

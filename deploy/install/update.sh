@@ -83,16 +83,15 @@ record() {
 field() { marker_value "$(update_file)" "$1"; }
 
 # lifecycle_aware COMMIT: whether that commit's bundle keeps what an update relies on once the
-# checkout is at it: the bridge hold and the update marker (deploy/scripts/lifecycle.sh, which its
-# deploy/trioditis and installer read) and the installer's --update-backup. An older one would
+# checkout is at it: the bridge hold, the update marker and the installer's --update-backup, which
+# its deploy/scripts/lifecycle.sh promises with lifecycle_contract=1 or later. An older one would
 # refuse the install and leave a server whose start commands ignore both.
 lifecycle_aware() {
-  local wrapper installer
-  git -C "$root" cat-file -e "$1:deploy/scripts/lifecycle.sh" 2>/dev/null || return 1
+  local text version
   # Read whole, not piped into grep -q, which stops reading early (and pipefail would count that).
-  wrapper=$(git -C "$root" show "$1:deploy/trioditis" 2>/dev/null) || return 1
-  installer=$(git -C "$root" show "$1:deploy/install/install.sh" 2>/dev/null) || return 1
-  [[ "$wrapper" == *'scripts/lifecycle.sh'* ]] && [[ "$installer" == *'--update-backup)'* ]]
+  text=$(git -C "$root" show "$1:deploy/scripts/lifecycle.sh" 2>/dev/null) || return 1
+  version=$(printf '%s\n' "$text" | sed -n 's/^lifecycle_contract=\([0-9][0-9]*\)$/\1/p')
+  [ -n "$version" ] && [ "$version" -ge 1 ]
 }
 
 # The Postgres major version a commit's bundle runs, and the one this install's data is from.
@@ -133,7 +132,7 @@ backup_step() {
     exit 1
   fi
   say "Backing up the server, then leaving it stopped"
-  if ! out=$("$here/trioditis" backup --keep-stopped "$dir" 2>&1); then
+  if ! out=$(TRIODITIS_UPDATE_BACKUP=1 "$here/trioditis" backup --keep-stopped "$dir" 2>&1); then
     printf '%s\n' "$out" >&2
     say "The backup failed (above), so nothing was updated."
     start_installed

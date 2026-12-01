@@ -1,4 +1,7 @@
 # shellcheck shell=sh
+# The version of what these files promise (the bridge hold, the update marker, the installer's
+# --update-backup): update --to installs only a commit whose lifecycle.sh says at least 1.
+lifecycle_contract=1
 # The bridge hold and the update marker, sourced by deploy/install/install.sh,
 # deploy/install/update.sh and deploy/trioditis. Set `here` (the deploy directory) and `project`
 # (the Compose project) before calling these. See docs/deploy.md, Holding the bridges.
@@ -28,13 +31,15 @@ marker_write() {
     rm -f "$marker_tmp"
     return 1
   fi
-  sync "$(dirname "$1")" 2>/dev/null || true
+  # Not done until the directory is flushed too: a caller goes on to change things on the
+  # strength of this record.
+  sync "$(dirname "$1")" || return 1
 }
 
 # marker_remove FILE: removes FILE, and flushes the directory so the removal lasts too.
 marker_remove() {
   rm -f "$1" || return 1
-  sync "$(dirname "$1")" 2>/dev/null || true
+  sync "$(dirname "$1")" || return 1
 }
 
 hold_file() { printf '%s/.bridge-hold' "$here"; }

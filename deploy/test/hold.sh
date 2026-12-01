@@ -133,8 +133,16 @@ stubbed up -d >/dev/null 2>&1
   check ok "with neither, up runs as it always did (the install's own profiles)" || check fail "with neither, up runs as it always did ($(cat "$root/stub/log"))"
 
 # jwks-check, the backend's answers stubbed.
-out=$(STUB_JWKS='{"keys":[{"kty":"OKP"}]}
+out=$(STUB_JWKS='{"keys":[{"kty":"OKP","crv":"Ed25519","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo","kid":"a"}]}
 200' stubbed jwks-check 2>&1) && check ok "jwks-check passes on a 200 key set" || check fail "jwks-check passes on a 200 key set ($out)"
+out=$(STUB_JWKS='{"keys":[{"kty":"RSA","n":"sXch","e":"AQAB","alg":"RS256","use":"sig"}]}
+200' stubbed jwks-check 2>&1) && check ok "and on an RSA one" || check fail "and on an RSA one ($out)"
+out=$(STUB_JWKS='{"keys":[{"kty":"OKP",}]}
+200' TRIODITIS_JWKS_TRIES=2 stubbed jwks-check 2>&1) && check fail "jwks-check fails on JSON that doesn't parse" ||
+  check ok "jwks-check fails on JSON that doesn't parse"
+out=$(STUB_JWKS='{"keys":[{}]}
+200' TRIODITIS_JWKS_TRIES=2 stubbed jwks-check 2>&1) && check fail "jwks-check fails on a key with no key material" ||
+  check ok "jwks-check fails on a key with no key material"
 echo "$out" | grep -q '"keys"' && check fail "jwks-check prints only the status" || check ok "jwks-check prints only the status"
 out=$(STUB_JWKS='<html>maintenance</html>
 503' TRIODITIS_JWKS_TRIES=2 stubbed jwks-check 2>&1) && check fail "jwks-check fails on a 503" ||
@@ -153,6 +161,15 @@ out=$(STUB_JWKS='{"keys":[{"kty":"OKP"
 out=$(STUB_JWKS='{"keys":[]}
 200' TRIODITIS_JWKS_TRIES=2 stubbed jwks-check 2>&1) && check fail "jwks-check fails on an empty key set" ||
   check ok "jwks-check fails on an empty key set"
+
+# A record isn't written until its directory is flushed: with that flush failing, marker_write
+# fails, so nothing goes on on the strength of it.
+mkdir -p "$root/nosync"
+printf '#!/bin/sh\nfor a; do [ -d "$a" ] && exit 1; done\nexit 0\n' >"$root/nosync/sync"
+chmod +x "$root/nosync/sync"
+(PATH="$root/nosync:$PATH" here="$root/deploy" project="$project" sh -c '. "$1"; marker_write "$2" x' sh \
+  "$root/deploy/scripts/lifecycle.sh" "$root/deploy/.probe") && check fail "marker_write fails when its directory can't be flushed" ||
+  check ok "marker_write fails when its directory can't be flushed"
 
 # config --all-profiles, with real Compose: every service, enabled or not.
 services=$(trioditis config --services | sort | tr '\n' ' ')
