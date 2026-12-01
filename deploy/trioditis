@@ -153,21 +153,28 @@ derive_public_keys() {
     })"
 }
 
-# usable_jwks: whether stdin is a JSON Web Key Set the backend can check a sign-in with: valid
-# JSON, an object whose "keys" is a list holding at least one public signing key with its
-# key material (RSA n and e; EC crv, x and y; OKP crv and x). Read in the bundle's Node image
-# with no network; the document is the public half of the keys, and nothing of it is printed.
+# usable_jwks: whether stdin is a JSON Web Key Set the backend can check a sign-in with. The
+# backend's auth provider checks RS256 tokens (@convex-dev/better-auth's getAuthConfigProvider,
+# packages/backend/convex/auth.config.ts), so it must be valid JSON, an object whose "keys" list
+# holds at least one RSA key for signatures (use absent or sig, alg absent or RS256) that Node
+# imports as a public RSA key. Read in the bundle's Node image with no network; the document is
+# the public half of the keys, and nothing of it is printed.
 usable_jwks() {
   node_ready
   docker run --rm -i --network none --log-driver none "$node_image" node -e "
+    const { createPublicKey } = require('node:crypto')
     let input = ''
     process.stdin.on('data', (data) => (input += data)).on('end', () => {
       let set
       try { set = JSON.parse(input) } catch { process.exit(1) }
-      const text = (v) => typeof v === 'string' && v.length > 0
-      const usable = (k) => k && typeof k === 'object' && !Array.isArray(k) && (k.use === undefined || k.use === 'sig') &&
-        ((k.kty === 'RSA' && text(k.n) && text(k.e)) || (k.kty === 'EC' && text(k.crv) && text(k.x) && text(k.y)) ||
-          (k.kty === 'OKP' && text(k.crv) && text(k.x)))
+      const usable = (k) => {
+        if (!k || typeof k !== 'object' || Array.isArray(k) || k.kty !== 'RSA') return false
+        if ((k.use !== undefined && k.use !== 'sig') || (k.alg !== undefined && k.alg !== 'RS256')) return false
+        try {
+          const key = createPublicKey({ key: { kty: k.kty, n: k.n, e: k.e }, format: 'jwk' })
+          return key.type === 'public' && key.asymmetricKeyType === 'rsa' && key.asymmetricKeyDetails.modulusLength >= 2048
+        } catch { return false }
+      }
       const ok = set && typeof set === 'object' && Array.isArray(set.keys) && set.keys.some(usable)
       process.exit(ok ? 0 : 1)
     })" >/dev/null 2>&1
@@ -311,13 +318,18 @@ case "${1:-}" in
     outside "$planned"
     # The directories mkdir is about to make, deepest first, and the one that already holds them:
     # each is flushed once the backup is in place, so all of the path to it survives a power cut.
+    # One per line, each synced as one argument (a name may hold spaces); a path with a newline in
+    # it is refused, as no line could hold it.
+    case "$planned" in *'
+'*) echo "The backup directory's path has a newline in it; pick another." >&2; exit 2 ;; esac
     made_dirs=''
     walk=$planned
     while [ ! -d "$walk" ] && [ "$walk" != / ]; do
-      made_dirs="$made_dirs $walk"
+      made_dirs="$made_dirs$walk
+"
       walk=$(dirname "$walk")
     done
-    made_dirs="$made_dirs $walk"
+    made_dirs="$made_dirs$walk"
     mkdir -p "$2"
     dir=$(cd "$2" && pwd -P)
     outside "$dir"
@@ -563,9 +575,14 @@ case "${1:-}" in
     # On disk before it's reported, so a caller that records it (update --to) and then changes the
     # data never holds a record of a backup a power cut took away: the files, then the directories
     # that name them.
-    # shellcheck disable=SC2086 # one directory per word
-    sync "$name/archive.enc" "$name/secrets.env.enc" "$name/backup.info" "$name" "$dir" $made_dirs ||
-      { echo "Couldn't flush the backup to disk in $dir." >&2; exit 1; }
+    flushed=1
+    sync "$name/archive.enc" "$name/secrets.env.enc" "$name/backup.info" "$name" "$dir" || flushed=0
+    while IFS= read -r made_dir; do
+      [ -z "$made_dir" ] || sync "$made_dir" || flushed=0
+    done <<EOF_DIRS
+$made_dirs
+EOF_DIRS
+    [ "$flushed" = 1 ] || { echo "Couldn't flush the backup to disk in $dir." >&2; exit 1; }
     # The last backup of this install, for the installer: an upgrade that changes the database
     # images wants one made at the version it upgrades from. Written whole and flushed
     # (lifecycle.sh, marker_write); a failure here is the installer's to notice, as before.

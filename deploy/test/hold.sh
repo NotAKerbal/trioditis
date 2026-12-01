@@ -133,10 +133,25 @@ stubbed up -d >/dev/null 2>&1
   check ok "with neither, up runs as it always did (the install's own profiles)" || check fail "with neither, up runs as it always did ($(cat "$root/stub/log"))"
 
 # jwks-check, the backend's answers stubbed.
-out=$(STUB_JWKS='{"keys":[{"kty":"OKP","crv":"Ed25519","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo","kid":"a"}]}
-200' stubbed jwks-check 2>&1) && check ok "jwks-check passes on a 200 key set" || check fail "jwks-check passes on a 200 key set ($out)"
-out=$(STUB_JWKS='{"keys":[{"kty":"RSA","n":"sXch","e":"AQAB","alg":"RS256","use":"sig"}]}
-200' stubbed jwks-check 2>&1) && check ok "and on an RSA one" || check fail "and on an RSA one ($out)"
+# Key sets as Better Auth serves them (RS256, which the backend's auth provider checks), and others.
+jwk() {
+  docker run --rm --network none --log-driver none "$node_image" node -e "
+    const { generateKeyPairSync } = require('node:crypto')
+    const [type, opts] = JSON.parse(process.argv[1])
+    console.log(JSON.stringify(generateKeyPairSync(type, opts).publicKey.export({ format: 'jwk' })))" "$1"
+}
+rsa=$(jwk '["rsa",{"modulusLength":2048}]')
+rsa_short=$(jwk '["rsa",{"modulusLength":1024}]')
+x25519=$(jwk '["x25519",{}]')
+p256=$(jwk '["ec",{"namedCurve":"P-256"}]')
+out=$(STUB_JWKS="{\"keys\":[$(printf '%s' "$rsa" | sed 's/^{/{"alg":"RS256","kid":"a",/')]}
+200" stubbed jwks-check 2>&1) && check ok "jwks-check passes on a 200 RS256 key set" || check fail "jwks-check passes on a 200 RS256 key set ($out)"
+for case in "x25519:$x25519" "P-256:$p256" "1024-bit RSA:$rsa_short" 'RSA with a broken modulus:{"kty":"RSA","n":"!!","e":"AQAB"}' \
+  "RSA for another algorithm:$(printf '%s' "$rsa" | sed 's/^{/{"alg":"PS256",/')"; do
+  out=$(STUB_JWKS="{\"keys\":[${case#*:}]}
+200" TRIODITIS_JWKS_TRIES=1 stubbed jwks-check 2>&1) && check fail "jwks-check fails on a ${case%%:*} key the backend can't check with" ||
+    check ok "jwks-check fails on a ${case%%:*} key the backend can't check with"
+done
 out=$(STUB_JWKS='{"keys":[{"kty":"OKP",}]}
 200' TRIODITIS_JWKS_TRIES=2 stubbed jwks-check 2>&1) && check fail "jwks-check fails on JSON that doesn't parse" ||
   check ok "jwks-check fails on JSON that doesn't parse"

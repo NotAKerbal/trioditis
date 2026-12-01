@@ -387,4 +387,17 @@ else
   check fail "the backup was caught while streaming"
 fi
 
+
+# Into a directory it makes, nested, with spaces in its names: each directory it made is flushed
+# as one path, and deploy/.last-backup names the backup.
+spaced="$backups/My Backups/one more"
+if trioditis backup "$spaced" >"$root/spaced.out" 2>&1; then
+  published=$(sed -n 's/^Backed up project [^ ]* to \(.*\) (archive\.enc.*/\1/p' "$root/spaced.out")
+  [ -d "$published" ] && [ "$(sed -n 's/^path=//p' "$root/deploy/.last-backup")" = "$published" ] &&
+    check ok "a backup into new nested directories with spaces in their names succeeds, and .last-backup names it" ||
+    check fail "a backup into new nested directories with spaces ($(tail -2 "$root/spaced.out"))"
+else
+  check fail "a backup into new nested directories with spaces in their names succeeds ($(tail -2 "$root/spaced.out"))"
+fi
+
 finish

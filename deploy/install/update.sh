@@ -255,6 +255,9 @@ main() {
         [ -z "$(hold_state)" ] || held_before=yes
         record "from=$installed" "to=$to" "held-before=$held_before" phase=backing-up
       fi
+      # The journal as read must be on disk before anything acts on it: a retry after a power cut
+      # mustn't go on from a record the disk doesn't have yet.
+      sync "$(update_file)" "$here" || die "Couldn't flush deploy/.update to disk. Run this again."
       if [ -z "$(field backup)" ]; then
         [ -n "$backup_dir" ] || die "The update has no backup yet: pass --backup-dir <directory>."
         backup_step "$backup_dir"
