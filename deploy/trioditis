@@ -156,9 +156,11 @@ derive_public_keys() {
 # usable_jwks: whether stdin is a JSON Web Key Set the backend can check a sign-in with. The
 # backend's auth provider checks RS256 tokens (@convex-dev/better-auth's getAuthConfigProvider,
 # packages/backend/convex/auth.config.ts), so it must be valid JSON, an object whose "keys" list
-# holds at least one RSA key for signatures (use absent or sig, alg absent or RS256) that Node
-# imports as a public RSA key. Read in the bundle's Node image with no network; the document is
-# the public half of the keys, and nothing of it is printed.
+# holds at least one RSA key for signatures (use absent or sig, alg absent or RS256) whose
+# components make a public key (RFC 8017, 3.1: an odd modulus, here of 2048 bits or more, and an
+# odd exponent from 3 to n - 1) and that Node imports as a public RSA key. Read in the bundle's
+# Node image with no network; the document is the public half of the keys, and nothing of it is
+# printed.
 usable_jwks() {
   node_ready
   docker run --rm -i --network none --log-driver none "$node_image" node -e "
@@ -170,6 +172,15 @@ usable_jwks() {
       const usable = (k) => {
         if (!k || typeof k !== 'object' || Array.isArray(k) || k.kty !== 'RSA') return false
         if ((k.use !== undefined && k.use !== 'sig') || (k.alg !== undefined && k.alg !== 'RS256')) return false
+        const big = (v) => {
+          if (typeof v !== 'string' || !/^[A-Za-z0-9_-]+$/.test(v)) return null
+          const bytes = Buffer.from(v, 'base64url')
+          return bytes.length ? BigInt('0x' + bytes.toString('hex')) : null
+        }
+        const n = big(k.n)
+        const e = big(k.e)
+        if (n === null || e === null || n % 2n === 0n || n < 1n << 2047n) return false
+        if (e % 2n === 0n || e < 3n || e >= n) return false
         try {
           const key = createPublicKey({ key: { kty: k.kty, n: k.n, e: k.e }, format: 'jwk' })
           return key.type === 'public' && key.asymmetricKeyType === 'rsa' && key.asymmetricKeyDetails.modulusLength >= 2048
@@ -314,14 +325,16 @@ case "${1:-}" in
     outside() {
       case "$1/" in "$checkout_dir"/*) echo "Back up outside the checkout: image builds copy it." >&2; exit 2 ;; esac
     }
+    # The directories made for it are listed one per line below, so a path with a newline in it
+    # (anywhere, the end included, which command substitution would drop) is refused before
+    # anything is made.
+    case "$2" in *'
+'*) echo "The backup directory's path has a newline in it; pick another." >&2; exit 2 ;; esac
     planned=$(realpath -m -- "$2") || { echo "Can't resolve $2." >&2; exit 2; }
     outside "$planned"
     # The directories mkdir is about to make, deepest first, and the one that already holds them:
     # each is flushed once the backup is in place, so all of the path to it survives a power cut.
-    # One per line, each synced as one argument (a name may hold spaces); a path with a newline in
-    # it is refused, as no line could hold it.
-    case "$planned" in *'
-'*) echo "The backup directory's path has a newline in it; pick another." >&2; exit 2 ;; esac
+    # One per line, each synced as one argument (a name may hold spaces).
     made_dirs=''
     walk=$planned
     while [ ! -d "$walk" ] && [ "$walk" != / ]; do

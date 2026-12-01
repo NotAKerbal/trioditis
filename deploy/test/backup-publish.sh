@@ -400,4 +400,13 @@ else
   check fail "a backup into new nested directories with spaces in their names succeeds ($(tail -2 "$root/spaced.out"))"
 fi
 
+
+# A destination whose path ends in a newline is refused before anything is made (command
+# substitution would drop the newline and back up beside it).
+newline_dir="$backups/ends-in-newline
+"
+trioditis backup "$newline_dir" >/dev/null 2>&1 && check fail "a destination ending in a newline is refused" ||
+  { [ ! -e "$newline_dir" ] && [ ! -e "$backups/ends-in-newline" ] && check ok "a destination ending in a newline is refused, nothing made" ||
+    check fail "a destination ending in a newline is refused, nothing made"; }
+
 finish
