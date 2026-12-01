@@ -146,6 +146,14 @@ x25519=$(jwk '["x25519",{}]')
 p256=$(jwk '["ec",{"namedCurve":"P-256"}]')
 out=$(STUB_JWKS="{\"keys\":[$(printf '%s' "$rsa" | sed 's/^{/{"alg":"RS256","kid":"a",/')]}
 200" stubbed jwks-check 2>&1) && check ok "jwks-check passes on a 200 RS256 key set" || check fail "jwks-check passes on a 200 RS256 key set ($out)"
+# One good key beside one the backend can't read: it reads the whole set, so this fails, either way round.
+good=$(printf '%s' "$rsa" | sed 's/^{/{"alg":"RS256","kid":"a",/')
+odd=$(printf '%s' "$rsa" | sed 's/"e":"[^"]*"/"e":"AQF"/; s/^{/{"kid":"b",/')
+for set in "$good,$odd" "$odd,$good"; do
+  out=$(STUB_JWKS="{\"keys\":[$set]}
+200" TRIODITIS_JWKS_TRIES=1 stubbed jwks-check 2>&1) && check fail "jwks-check fails on a good key beside one the backend can't read" ||
+    check ok "jwks-check fails on a good key beside one the backend can't read"
+done
 # The same modulus with an exponent no public key has (RFC 8017: odd, from 3 to n - 1).
 rsa_n=$(printf '%s' "$rsa" | sed 's/.*"n":"\([^"]*\)".*/\1/')
 for case in "x25519:$x25519" "P-256:$p256" "1024-bit RSA:$rsa_short" 'RSA with a broken modulus:{"kty":"RSA","n":"!!","e":"AQAB"}' \

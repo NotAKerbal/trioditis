@@ -156,8 +156,10 @@ derive_public_keys() {
 # usable_jwks: whether stdin is a JSON Web Key Set the backend can check a sign-in with. The
 # backend's auth provider checks RS256 tokens (@convex-dev/better-auth's getAuthConfigProvider,
 # packages/backend/convex/auth.config.ts), so it must be valid JSON, an object whose "keys" list
-# holds at least one RSA key for signatures (use absent or sig, alg absent or RS256) that the
-# backend's verifier (ring, through Convex's biscuit) takes: n and e in canonical unpadded
+# holds at least one key, and every key in it is an RSA key for signatures (use absent or sig,
+# alg absent or RS256) that the backend's verifier (ring, through Convex's biscuit) takes; the
+# backend reads the whole set before it picks a key, so one it can't read fails them all. Each
+# must have: n and e in canonical unpadded
 # base64url, an odd modulus of 2048 to 8192 bits with no leading zero byte, an odd exponent
 # from 3 to 2^33 - 1 and below n (RFC 8017, 3.1), and that Node imports as a public RSA key. Read in the bundle's
 # Node image with no network; the document is the public half of the keys, and nothing of it is
@@ -191,7 +193,7 @@ usable_jwks() {
           return key.type === 'public' && key.asymmetricKeyType === 'rsa' && key.asymmetricKeyDetails.modulusLength >= 2048
         } catch { return false }
       }
-      const ok = set && typeof set === 'object' && Array.isArray(set.keys) && set.keys.some(usable)
+      const ok = set && typeof set === 'object' && Array.isArray(set.keys) && set.keys.length > 0 && set.keys.every(usable)
       process.exit(ok ? 0 : 1)
     })" >/dev/null 2>&1
 }
@@ -355,8 +357,15 @@ case "${1:-}" in
       walk=$(dirname "$walk")
     done
     made_dirs="$made_dirs$walk"
-    mkdir -p "$2"
-    dir=$(cd "$2" && pwd -P)
+    # Made and entered by the path checked above (physical, with no newline in it), never by the
+    # argument, whose '..' after a link the shell would read another way; and the directory it
+    # ends up in must be that path.
+    mkdir -p -- "$planned"
+    dir=$(cd -P -- "$planned" && pwd -P && echo x) || { echo "Can't enter $planned." >&2; exit 1; }
+    dir=${dir%x}
+    dir=${dir%'
+'}
+    [ "$dir" = "$planned" ] || { echo "The backup directory $planned isn't where it resolved to; pick another." >&2; exit 2; }
     outside "$dir"
     # The settings in the clear, and the keys' values the last check looks for, stay in memory,
     # beside the snapshot ($plain, made above).

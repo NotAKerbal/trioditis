@@ -420,4 +420,21 @@ trioditis backup "$backups/alias/new" >/dev/null 2>&1 && check fail "a destinati
 name/new" ] && check ok "a destination that resolves through a link to a newline is refused, nothing made" ||
     check fail "a destination that resolves through a link to a newline is refused, nothing made"; }
 
+
+# Nor through a link and then '..', which the shell and realpath would read two ways: the
+# argument has no newline, but read the shell's way (alias/backup) it leads into a directory that
+# does.
+mkdir -p "$backups/physical" "$backups/logical/odd
+dir/backup"
+ln -s "$backups/logical/odd
+dir" "$backups/alias"
+ln -s "$backups/physical" "$backups/alias/link"
+trioditis backup "$backups/alias/link/../backup" >"$root/dotdot.out" 2>&1 || true
+published=$(sed -n 's/^Backed up project [^ ]* to \(.*\) (archive\.enc.*/\1/p' "$root/dotdot.out")
+[ -z "$(ls -A "$backups/logical/odd
+dir/backup")" ] && [ "$(dirname "$published")" = "$(cd "$backups" && pwd -P)/backup" ] &&
+  [ "$(sed -n 's/^path=//p' "$root/deploy/.last-backup")" = "$published" ] &&
+  check ok "a destination through a link and '..' is backed up where it resolves, never into a path with a newline" ||
+  check fail "a destination through a link and '..' is backed up where it resolves ($(tail -1 "$root/dotdot.out"))"
+
 finish
