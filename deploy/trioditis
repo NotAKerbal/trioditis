@@ -156,9 +156,10 @@ derive_public_keys() {
 # usable_jwks: whether stdin is a JSON Web Key Set the backend can check a sign-in with. The
 # backend's auth provider checks RS256 tokens (@convex-dev/better-auth's getAuthConfigProvider,
 # packages/backend/convex/auth.config.ts), so it must be valid JSON, an object whose "keys" list
-# holds at least one RSA key for signatures (use absent or sig, alg absent or RS256) whose
-# components make a public key (RFC 8017, 3.1: an odd modulus, here of 2048 bits or more, and an
-# odd exponent from 3 to n - 1) and that Node imports as a public RSA key. Read in the bundle's
+# holds at least one RSA key for signatures (use absent or sig, alg absent or RS256) that the
+# backend's verifier (ring, through Convex's biscuit) takes: n and e in canonical unpadded
+# base64url, an odd modulus of 2048 to 8192 bits with no leading zero byte, an odd exponent
+# from 3 to 2^33 - 1 and below n (RFC 8017, 3.1), and that Node imports as a public RSA key. Read in the bundle's
 # Node image with no network; the document is the public half of the keys, and nothing of it is
 # printed.
 usable_jwks() {
@@ -172,15 +173,19 @@ usable_jwks() {
       const usable = (k) => {
         if (!k || typeof k !== 'object' || Array.isArray(k) || k.kty !== 'RSA') return false
         if ((k.use !== undefined && k.use !== 'sig') || (k.alg !== undefined && k.alg !== 'RS256')) return false
-        const big = (v) => {
+        // Canonical: decoded and encoded again, the same text (no stray bits, no padding).
+        const bytesOf = (v) => {
           if (typeof v !== 'string' || !/^[A-Za-z0-9_-]+$/.test(v)) return null
           const bytes = Buffer.from(v, 'base64url')
-          return bytes.length ? BigInt('0x' + bytes.toString('hex')) : null
+          return bytes.length && bytes.toString('base64url') === v ? bytes : null
         }
-        const n = big(k.n)
-        const e = big(k.e)
-        if (n === null || e === null || n % 2n === 0n || n < 1n << 2047n) return false
-        if (e % 2n === 0n || e < 3n || e >= n) return false
+        const nBytes = bytesOf(k.n)
+        const eBytes = bytesOf(k.e)
+        if (!nBytes || !eBytes || nBytes[0] === 0) return false
+        const n = BigInt('0x' + nBytes.toString('hex'))
+        const e = BigInt('0x' + eBytes.toString('hex'))
+        if (n % 2n === 0n || n < 1n << 2047n || n >= 1n << 8192n) return false
+        if (e % 2n === 0n || e < 3n || e > (1n << 33n) - 1n || e >= n) return false
         try {
           const key = createPublicKey({ key: { kty: k.kty, n: k.n, e: k.e }, format: 'jwk' })
           return key.type === 'public' && key.asymmetricKeyType === 'rsa' && key.asymmetricKeyDetails.modulusLength >= 2048
@@ -330,7 +335,14 @@ case "${1:-}" in
     # anything is made.
     case "$2" in *'
 '*) echo "The backup directory's path has a newline in it; pick another." >&2; exit 2 ;; esac
-    planned=$(realpath -m -- "$2") || { echo "Can't resolve $2." >&2; exit 2; }
+    # Resolved with any newline it ends in kept (command substitution would drop it), and checked
+    # again: a link on the way can lead somewhere with a newline in its name.
+    planned=$(realpath -m -- "$2" && echo x) || { echo "Can't resolve $2." >&2; exit 2; }
+    planned=${planned%x}
+    planned=${planned%'
+'}
+    case "$planned" in *'
+'*) echo "The backup directory resolves to a path with a newline in it; pick another." >&2; exit 2 ;; esac
     outside "$planned"
     # The directories mkdir is about to make, deepest first, and the one that already holds them:
     # each is flushed once the backup is in place, so all of the path to it survives a power cut.

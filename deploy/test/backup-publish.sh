@@ -409,4 +409,15 @@ trioditis backup "$newline_dir" >/dev/null 2>&1 && check fail "a destination end
   { [ ! -e "$newline_dir" ] && [ ! -e "$backups/ends-in-newline" ] && check ok "a destination ending in a newline is refused, nothing made" ||
     check fail "a destination ending in a newline is refused, nothing made"; }
 
+
+# Nor through a link to a directory whose name has a newline in it.
+mkdir "$backups/odd
+name"
+ln -s "$backups/odd
+name" "$backups/alias"
+trioditis backup "$backups/alias/new" >/dev/null 2>&1 && check fail "a destination that resolves through a link to a newline is refused" ||
+  { [ ! -e "$backups/odd
+name/new" ] && check ok "a destination that resolves through a link to a newline is refused, nothing made" ||
+    check fail "a destination that resolves through a link to a newline is refused, nothing made"; }
+
 finish
