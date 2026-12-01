@@ -14,8 +14,9 @@ import (
 // Go, so its tests run in every build). A test appends marker lines to <dir>/queue, and the
 // fixture delivers each one, as a message from the fixture's contact, to every login, through
 // the normal path: bridgev2, the sealed journal, the gateway and Convex. <dir>/off stops it
-// delivering. <dir> is BRIDGE_FIXTURE_DIR, else fixture/ in the bridge host's data directory (the
-// container's /data, its volume), so a test can write both from outside the container.
+// delivering. <dir> is BRIDGE_FIXTURE_DIR (in the bundle, deploy/runtime/fixture mounted at
+// /fixture, outside every volume, so a backup or restore neither loses a queued marker nor brings
+// one back), else fixture/ in the bridge host's data directory.
 //
 // A round takes the queue by renaming it to queue.taking, so a line appended meanwhile goes to
 // a new queue for the next round, and removes queue.taking once every line is delivered to every

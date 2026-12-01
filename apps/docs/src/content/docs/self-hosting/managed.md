@@ -47,12 +47,11 @@ deploy/trioditis start-bridges          # Once the manager has checked the new v
 deploy/trioditis update --finish <commit>
 ```
 
-`update --to` writes `deploy/.update` first, and from then on nothing starts the server but the update (start commands and a plain `install.sh` refuse), until it's finished, called off or undone. It holds the bridges, backs the server up with `--keep-stopped` into `<dir>`, and goes on only once the backup opens with this install's `BACKUP_KEY`, is from the version installed, and `deploy/.last-backup` names it (`deploy/trioditis backup-check <backup>` checks the first two). Then it checks the commit out and runs its installer with `--update-backup <that backup>`, which lets the database-image check count that backup as the installed version's even when `deploy/.env` already names the new one. It ends with the bridges still held.
+`update --to` refuses a commit whose bundle doesn't have the bridge hold and the update marker (any from before them), and one whose Postgres has another major version. Otherwise it writes `deploy/.update` first, and from then on nothing starts the server but the update (start commands and a plain `install.sh` refuse), until it's finished, called off or undone. It holds the bridges, backs the server up with `--keep-stopped` into `<dir>`, and goes on only once the backup opens with this install's `BACKUP_KEY`, is from the version installed, and `deploy/.last-backup` names it (`deploy/trioditis backup-check <backup>` checks the first two). Then it checks the commit out and runs its installer with `--update-backup <that backup>`, which lets the database-image check count that backup as the installed version's even when `deploy/.env` already names the new one. It ends with the bridges still held.
 
 - **A backup that fails, or one `.last-backup` doesn't name:** the version installed starts again, a hold the update made is lifted, and `deploy/.update` goes. Nothing changed.
 - **An install that fails, or a crash:** `deploy/trioditis update --to <commit> --resume` carries on, with the same backup and never another; or `deploy/trioditis restore <the backup>` goes back, which also clears `deploy/.update`.
 - **Called off before the backup:** `deploy/trioditis update --cancel`.
-- **Postgres:** a commit whose Postgres has another major version is refused before anything changes.
 
 A hold that was there before the update (`held-before=yes` in `deploy/.update`) is the caller's, and the update never lifts it.
 
@@ -66,4 +65,4 @@ The backend checks every sign-in against keys it fetches from the public address
 
 ## The test fixture's network
 
-For tests only, `install.sh --networks <list>,fixture` builds a stand-in network into the bridge host (never part of `all`, and never in a server's images). Any username signs in to it. It delivers each line of `fixture/queue` in its volume as a message from its contact, through the normal path (sealed, the bridge's journal, the gateway and Convex), and stops while `fixture/off` exists.
+For tests only, `install.sh --networks <list>,fixture` builds a stand-in network into the bridge host (never part of `all`, and never in a server's images). Any username signs in to it. It delivers each line of `deploy/runtime/fixture/queue` as a message from its contact, through the normal path (sealed, the bridge's journal, the gateway and Convex), and stops while `deploy/runtime/fixture/off` exists. The queue is outside every volume, so a backup or a restore neither loses a queued marker nor brings one back.

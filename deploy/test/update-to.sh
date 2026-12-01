@@ -26,6 +26,9 @@ cp "$repo/deploy/install/update.sh" "$root/deploy/install/update.sh"
 cat >"$root/deploy/install/install.sh" <<'EOF'
 #!/bin/sh
 # A stub installer: records its options, fails once if asked to, and sets the installed version.
+# It takes the options the real one does for an update (update.sh checks a commit's installer has
+# --update-backup).
+for option; do case "$option" in --update-backup) ;; esac; done
 here=$(cd "$(dirname "$0")/.." && pwd)
 echo "$*" >>"$here/../install.log"
 if [ -e "$here/../install.fail" ]; then rm -f "$here/../install.fail"; exit 1; fi
@@ -45,6 +48,11 @@ b=$(git_ rev-parse HEAD)
 sed -i 's|image: postgres:17|image: postgres:18|' "$root/deploy/compose/compose.yml"
 git_ commit -qam C
 c=$(git_ rev-parse HEAD)
+# D: B without the bridge hold and update marker (as every commit before them).
+git_ checkout -q "$b"
+git_ rm -q deploy/scripts/lifecycle.sh
+git_ commit -qm D
+d=$(git_ rev-parse HEAD)
 git_ checkout -q "$a"
 echo "TRIODITIS_VERSION=$a" >>"$root/deploy/.env"
 make_volume postgres
@@ -74,6 +82,13 @@ trioditis update --to "$c" --backup-dir "$backups" >"$root/out" 2>&1 && check fa
   { grep -q 'Postgres 18' "$root/out" && check ok "a commit with another Postgres is refused" || check fail "a commit with another Postgres is refused ($(tail -1 "$root/out"))"; }
 [ ! -e "$root/deploy/.update" ] && [ ! -e "$root/deploy/.bridge-hold" ] && has_bridge && [ "$(backup_count)" = 0 ] &&
   check ok "with no marker, no hold, no backup, the bridge untouched" || check fail "with nothing changed"
+
+# A commit whose bundle can't keep the hold or the marker: refused before anything changes.
+trioditis update --to "$d" --backup-dir "$backups" >"$root/out" 2>&1 && check fail "a commit without the bridge hold is refused" ||
+  { grep -q "doesn't keep the bridge hold" "$root/out" && check ok "a commit without the bridge hold and update marker is refused" ||
+    check fail "a commit without the bridge hold is refused ($(tail -1 "$root/out"))"; }
+[ ! -e "$root/deploy/.update" ] && [ ! -e "$root/deploy/.bridge-hold" ] && has_bridge && [ "$(backup_count)" = 0 ] &&
+  [ "$(git_ rev-parse HEAD)" = "$a" ] && check ok "with nothing changed" || check fail "with nothing changed"
 
 # The update.
 trioditis update --to "$b" --backup-dir "$backups" >"$root/out" 2>&1 && check ok "update --to succeeds" ||

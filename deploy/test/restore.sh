@@ -201,7 +201,13 @@ rm -f "$root/installs" "$root/deploy/.restore-settle"
 # goes ahead, keeps the hold (the installer then starts no bridge host), and clears the marker.
 printf 'from=%s\nto=%s\nheld-before=no\nphase=installing\nbackup=%s\n' "$v1" "$v1" "$b1" >"$root/deploy/.update"
 printf 'state=active\nsince=1\n' >"$root/deploy/.bridge-hold"
+# deploy/.last-backup names the update's backup; the restore's own backup of the server first
+# mustn't take its place (update --resume and --update-backup check it until the restore is done).
+printf 'version=%s\ncreated=1\npath=%s\n' "$v1" "$b1" >"$root/deploy/.last-backup"
+cp "$root/deploy/.last-backup" "$root/env.last"
 run restore --yes "$b1"
+cmp -s "$root/deploy/.last-backup" "$root/env.last" && check ok "the restore's own backup leaves deploy/.last-backup naming the update's" ||
+  check fail "the restore's own backup leaves deploy/.last-backup naming the update's ($(cat "$root/deploy/.last-backup"))"
 [ "$status" = 0 ] && [ ! -e "$root/deploy/.update" ] && grep -qx state=active "$root/deploy/.bridge-hold" &&
   check ok "during an update, a restore goes ahead, keeps the bridge hold and clears deploy/.update" ||
   { check fail "during an update, a restore goes ahead, keeps the bridge hold and clears deploy/.update"; cat "$root/out" >&2; }

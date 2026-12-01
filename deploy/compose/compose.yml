@@ -330,8 +330,9 @@ services:
 
   # The test fixture's network, for test installs only (install.sh --networks ...,fixture, never
   # in all, and its image is built with it only then): a stand-in network that delivers marker
-  # messages queued in a file in its volume (fixture/queue) through the normal path, until
-  # fixture/off exists. See apps/bridge-host/internal/networks/fixture.go.
+  # messages queued in deploy/runtime/fixture/queue through the normal path, until
+  # deploy/runtime/fixture/off exists. The queue is outside every volume, so a backup or a restore
+  # never takes a marker away or brings one back. See apps/bridge-host/internal/networks/fixture.go.
   bridge-fixture:
     <<: *bridge-host
     profiles: [fixture]
@@ -340,8 +341,10 @@ services:
       BRIDGE_NETWORK: fixture
       BRIDGE_HOST_ID: fixture-1
       BRIDGE_DATABASE_URI: postgres://trioditis:${POSTGRES_PASSWORD}@postgres:5432/bridge_fixture?sslmode=disable
+      BRIDGE_FIXTURE_DIR: /fixture
     volumes:
       - bridge-fixture:/data
+      - ../runtime/fixture:/fixture
 
   # The sign-in browser: a Chromium for each login that signs in on a network's website. It
   # holds no secret but its own token and is only on the signin network, which has no way out

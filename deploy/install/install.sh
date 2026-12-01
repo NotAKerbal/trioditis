@@ -801,6 +801,13 @@ write_file "$here/runtime/config.json" \
   "{ \"convexUrl\": \"$public_url/convex\", \"convexSiteUrl\": \"$public_url\", \"environment\": \"selfhosted\" }" 644
 # The commit the functions are deployed from (deploy-functions.sh reads it).
 write_file "$here/runtime/version" "$version" 644
+# The test fixture's queue (compose.yml, bridge-fixture), outside every volume: written by tests
+# from the host, and taken (renamed) by the bridge host's own user, so anyone may write in it. Only
+# where the fixture is bridged, which is never a server people use.
+if [[ " ${network_list[*]} " == *" fixture "* ]]; then
+  [ ! -L "$here/runtime/fixture" ] || die "deploy/runtime/fixture is a symlink; it must be a directory."
+  { mkdir -p "$here/runtime/fixture" && chmod 0777 "$here/runtime/fixture"; } || die "Couldn't make deploy/runtime/fixture."
+fi
 
 if [ "$prepare_only" = 1 ]; then
   say "Prepared project $project in deploy/.env, with nothing started and no Docker call. Run deploy/install/install.sh again without --prepare-only to start it."

@@ -82,10 +82,25 @@ record() {
 }
 field() { marker_value "$(update_file)" "$1"; }
 
+# lifecycle_aware COMMIT: whether that commit's bundle keeps what an update relies on once the
+# checkout is at it: the bridge hold and the update marker (deploy/scripts/lifecycle.sh, which its
+# deploy/trioditis and installer read) and the installer's --update-backup. An older one would
+# refuse the install and leave a server whose start commands ignore both.
+lifecycle_aware() {
+  local wrapper installer
+  git -C "$root" cat-file -e "$1:deploy/scripts/lifecycle.sh" 2>/dev/null || return 1
+  # Read whole, not piped into grep -q, which stops reading early (and pipefail would count that).
+  wrapper=$(git -C "$root" show "$1:deploy/trioditis" 2>/dev/null) || return 1
+  installer=$(git -C "$root" show "$1:deploy/install/install.sh" 2>/dev/null) || return 1
+  [[ "$wrapper" == *'scripts/lifecycle.sh'* ]] && [[ "$installer" == *'--update-backup)'* ]]
+}
+
 # The Postgres major version a commit's bundle runs, and the one this install's data is from.
 postgres_major_at() {
-  git -C "$root" show "$1:deploy/compose/compose.yml" 2>/dev/null |
-    sed -n 's/^ *image: postgres:\([0-9][0-9]*\)[.-].*/\1/p' | head -1
+  local compose majors
+  compose=$(git -C "$root" show "$1:deploy/compose/compose.yml" 2>/dev/null) || return 0
+  majors=$(printf '%s\n' "$compose" | sed -n 's/^ *image: postgres:\([0-9][0-9]*\)[.-].*/\1/p')
+  printf '%s\n' "${majors%%$'\n'*}"
 }
 data_postgres_major() {
   docker volume inspect "${project}_postgres" >/dev/null 2>&1 || return 0
@@ -226,6 +241,8 @@ main() {
         [ "$(head_commit)" = "$installed" ] ||
           die "The checkout ($(head_commit | cut -c1-12)) isn't the version installed ($(printf '%s' "$installed" | cut -c1-12)), so there's nothing to update from."
         checkout_clean || die "The checkout has local changes."
+        lifecycle_aware "$to" ||
+          die "$to's bundle doesn't keep the bridge hold and the update marker (deploy/scripts/lifecycle.sh, install.sh --update-backup), so it can't be installed this way. Nothing was changed."
         # Postgres opens only data from its own major version, and the bundle doesn't upgrade it in
         # place: a commit with another is for Postgres's own upgrade path, refused before anything
         # changes.

@@ -72,12 +72,14 @@ case "\$1" in
     shift
     printf 'COMPOSE_PROFILES=%s %s\n' "\${COMPOSE_PROFILES-unset}" "\$*" >>"$root/stub/log"
     case "\$*" in
-      *' exec -T backend curl'*) printf '%s' "\${STUB_JWKS:-}" ;;
-      *' ps -q gateway'*) ;;
-      *' config --services'*) printf 'gateway\nbridge-whatsapp\n' ;;
+      *' exec -T backend curl'*) printf '%s' "\${STUB_JWKS:-}"; exit "\${STUB_JWKS_RC:-0}" ;;
+      *' ps -q gateway'*) [ -z "\${STUB_GATEWAY:-}" ] || echo stub-gateway ;;
+      *' config --services'*) [ -z "\${STUB_CONFIG_FAIL:-}" ] || exit 1; printf 'gateway\nbridge-whatsapp\n' ;;
     esac
     exit 0
     ;;
+  ps) [ -z "\${STUB_PS_FAIL:-}" ] || exit 125; exec "$real_docker" "\$@" ;;
+  inspect) case "\$*" in *stub-gateway*) echo running/healthy; exit 0 ;; esac; exec "$real_docker" "\$@" ;;
   *) exec "$real_docker" "\$@" ;;
 esac
 EOF
@@ -100,6 +102,21 @@ stubbed restart gateway >/dev/null 2>&1
 stubbed start-bridges >/dev/null 2>&1 && check fail "start-bridges refuses while the gateway isn't up" ||
   check ok "start-bridges refuses while the gateway isn't up"
 grep -qx 'state=active' "$root/deploy/.bridge-hold" && check ok "and keeps the hold" || check fail "and keeps the hold"
+STUB_GATEWAY=1 STUB_CONFIG_FAIL=1 stubbed start-bridges >/dev/null 2>&1 &&
+  check fail "start-bridges fails when it can't read which bridges are enabled" ||
+  { grep -qx 'state=active' "$root/deploy/.bridge-hold" && check ok "start-bridges fails when it can't read which bridges are enabled, keeping the hold" ||
+    check fail "start-bridges keeps the hold when it can't read which bridges are enabled"; }
+# Docker's inventory failing is never an empty one: neither hold --check nor hold can pass on it.
+printf 'state=active\nsince=1\n' >"$root/deploy/.bridge-hold"
+STUB_PS_FAIL=1 stubbed hold --check >/dev/null 2>&1 && check fail "hold --check fails when Docker can't list the containers" ||
+  check ok "hold --check fails when Docker can't list the containers"
+STUB_PS_FAIL=1 stubbed hold >/dev/null 2>&1 && check fail "hold fails when Docker can't list the containers" ||
+  check ok "hold fails when Docker can't list the containers"
+printf 'state=activating\nsince=1\n' >"$root/deploy/.bridge-hold"
+STUB_PS_FAIL=1 stubbed hold >/dev/null 2>&1 || true
+grep -qx 'state=activating' "$root/deploy/.bridge-hold" && check ok "and doesn't record the hold active then" ||
+  check fail "and doesn't record the hold active then"
+trioditis hold >/dev/null
 printf 'from=a\nto=b\nphase=installing\n' >"$root/deploy/.update"
 stubbed start-bridges >/dev/null 2>&1 && check fail "start-bridges refuses while an update isn't installed" ||
   check ok "start-bridges refuses while an update isn't installed"
@@ -127,6 +144,15 @@ out=$(STUB_JWKS='{"error":"x"}
   check ok "jwks-check fails on a 200 without a key set"
 out=$(STUB_JWKS='' TRIODITIS_JWKS_TRIES=2 stubbed jwks-check 2>&1) && check fail "jwks-check fails when the backend can't be asked" ||
   check ok "jwks-check fails when the backend can't be asked"
+out=$(STUB_JWKS='{"keys":[{"kty":"OKP","x":"ab
+200' STUB_JWKS_RC=18 TRIODITIS_JWKS_TRIES=2 stubbed jwks-check 2>&1) && check fail "jwks-check fails on a body cut short (curl exit 18)" ||
+  check ok "jwks-check fails on a body cut short (curl exit 18)"
+out=$(STUB_JWKS='{"keys":[{"kty":"OKP"
+200' TRIODITIS_JWKS_TRIES=2 stubbed jwks-check 2>&1) && check fail "jwks-check fails on a body that isn't whole JSON" ||
+  check ok "jwks-check fails on a body that isn't whole JSON"
+out=$(STUB_JWKS='{"keys":[]}
+200' TRIODITIS_JWKS_TRIES=2 stubbed jwks-check 2>&1) && check fail "jwks-check fails on an empty key set" ||
+  check ok "jwks-check fails on an empty key set"
 
 # config --all-profiles, with real Compose: every service, enabled or not.
 services=$(trioditis config --services | sort | tr '\n' ' ')

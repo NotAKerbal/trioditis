@@ -24,7 +24,7 @@ marker_value() {
 # new one, never a half one, and the new one survives a power cut once this returns.
 marker_write() {
   marker_tmp=$(mktemp "$1.XXXXXX") || return 1
-  if ! { printf '%s\n' "$2" >"$marker_tmp" && sync "$marker_tmp" && mv -f "$marker_tmp" "$1"; }; then
+  if ! { printf '%s\n' "$2" >"$marker_tmp" && sync "$marker_tmp" && mv -fT "$marker_tmp" "$1"; }; then
     rm -f "$marker_tmp"
     return 1
   fi
@@ -50,10 +50,12 @@ hold_state() {
 }
 
 # hold_bridge_containers: the IDs of every container of the project that runs a bridge host, in
-# any state, by the service label Compose gives it.
+# any state, by the service label Compose gives it. Fails when Docker's inventory can't be read:
+# an inventory that failed is never taken for an empty one.
 hold_bridge_containers() {
-  docker ps -a --filter "label=com.docker.compose.project=$project" --format '{{.ID}} {{.Label "com.docker.compose.service"}}' |
-    awk '$2 ~ /^bridge-/ { print $1 }'
+  hold_ps=$(docker ps -a --filter "label=com.docker.compose.project=$project" --format '{{.ID}} {{.Label "com.docker.compose.service"}}') ||
+    return 1
+  printf '%s\n' "$hold_ps" | awk '$2 ~ /^bridge-/ { print $1 }'
 }
 
 # hold_remove_containers: stops and removes every bridge container, after taking away its
@@ -90,7 +92,10 @@ since=$(date +%s)" || return 1
 hold_complete() {
   case "$(hold_state)" in
     '') return 0 ;;
-    active) [ -z "$(hold_bridge_containers)" ] || hold_remove_containers ;;
+    active)
+      hold_ids=$(hold_bridge_containers) || return 1
+      [ -z "$hold_ids" ] || hold_remove_containers
+      ;;
     *)
       hold_remove_containers || return 1
       hold_since=$(marker_value "$(hold_file)" since)
