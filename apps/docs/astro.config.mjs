@@ -59,6 +59,7 @@ export default defineConfig({
             { label: 'Proxmox VE', slug: 'self-hosting/proxmox' },
             { label: 'Operations & Auto-Updates', slug: 'self-hosting/operations' },
             { label: 'Backups, Restore & Keys', slug: 'self-hosting/backup-and-keys' },
+            { label: 'Managed by Another Server', slug: 'self-hosting/managed' },
           ],
         },
         {

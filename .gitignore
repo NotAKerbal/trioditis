@@ -15,6 +15,9 @@ deploy/.env*
 deploy/.updater-state*
 deploy/.last-backup
 deploy/.restore-settle*
+deploy/.bridge-hold*
+deploy/.update*
+deploy/.installed*
 trioditis-*.tgz
 
 # Convex: local deployment state and generated environment.

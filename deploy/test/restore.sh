@@ -53,7 +53,7 @@ EOF
 chmod +x "$root/deploy/install/install.sh"
 
 # The checkout is a git checkout, at the version deploy/.env says it runs.
-printf 'deploy/.env*\ndeploy/.operation.lock\ndeploy/.last-backup\ndeploy/.restore-settle*\ninstalls\ninstall-fails\nbefore-*\npairs\nenv*\nout\n' >"$root/.gitignore"
+printf 'deploy/.env*\ndeploy/.operation.lock\ndeploy/.last-backup\ndeploy/.restore-settle*\ndeploy/.update*\ndeploy/.bridge-hold*\ninstalls\ninstall-fails\nbefore-*\npairs\nenv*\nout\n' >"$root/.gitignore"
 git_ init -q
 git_ add -A
 git_ commit -qm one
@@ -196,6 +196,16 @@ rm -f "$root/differs"
   docker run --rm -i --log-driver none --entrypoint sh "$tool" -c "tar -xOf - ./${project}_bridge-whatsapp/new" | grep -qx later &&
   check ok "the server as it was is backed up first" || check fail "the server as it was is backed up first"
 rm -f "$root/installs" "$root/deploy/.restore-settle"
+
+# During an update (deploy/.update) whose bridges are held: a restore is how it's undone. It
+# goes ahead, keeps the hold (the installer then starts no bridge host), and clears the marker.
+printf 'from=%s\nto=%s\nheld-before=no\nphase=installing\nbackup=%s\n' "$v1" "$v1" "$b1" >"$root/deploy/.update"
+printf 'state=active\nsince=1\n' >"$root/deploy/.bridge-hold"
+run restore --yes "$b1"
+[ "$status" = 0 ] && [ ! -e "$root/deploy/.update" ] && grep -qx state=active "$root/deploy/.bridge-hold" &&
+  check ok "during an update, a restore goes ahead, keeps the bridge hold and clears deploy/.update" ||
+  { check fail "during an update, a restore goes ahead, keeps the bridge hold and clears deploy/.update"; cat "$root/out" >&2; }
+rm -f "$root/installs" "$root/deploy/.restore-settle" "$root/deploy/.bridge-hold"
 
 # Putting the recovery copy back is a restore like any other.
 run restore --yes --recovery-dir "$backups/recoveries" "$recovery"

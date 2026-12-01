@@ -69,9 +69,14 @@ RUN if [ -f /libsignal/libsignal_ffi.a ]; then \
     && apt-get update && apt-get install -y --no-install-recommends g++ zlib1g-dev && rm -rf /var/lib/apt/lists/*; \
   fi
 COPY apps/bridge-host apps/bridge-host
+# WITH_FIXTURE=1 builds in the test fixture's network (-tags fixture: a stand-in that delivers
+# marker messages from a file, apps/bridge-host/internal/networks/fixture.go), only for test
+# installs that bridge it; a server's images never have it.
+ARG WITH_FIXTURE=0
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
   cd apps/bridge-host \
   && tags='' && if [ -f /libsignal/libsignal_ffi.a ]; then tags=libsignal; fi \
+  && if [ "$WITH_FIXTURE" = 1 ]; then tags="${tags:+$tags,}fixture"; fi \
   && CGO_ENABLED=1 LIBRARY_PATH=/libsignal go build -tags "$tags" -trimpath -ldflags='-s -w' -o /out/bridge-host ./cmd/bridge-host
 
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc

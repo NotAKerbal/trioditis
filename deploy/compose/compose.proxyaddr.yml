@@ -1,0 +1,8 @@
+# The proxy that serves the public address, by its address (install.sh --proxy-address): the
+# backend fetches the sign-in keys at the public address, and reaches that name at the proxy
+# directly, whatever DNS says, never through the router. Only the backend: nothing else here
+# fetches the public address.
+services:
+  backend:
+    extra_hosts:
+      - ${PUBLIC_HOST:?}:${INSTALL_PROXY_ADDRESS:?}

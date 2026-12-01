@@ -3,7 +3,7 @@
 # backend (a Caddy that answers with the X-Trioditis-Client-IP it was sent, on both Convex
 # ports), so no backend is built:
 # - a client's own X-Trioditis-Client-IP and X-Forwarded-For never reach the backend as sent,
-#   on /api/auth/* or on /convex/http/*: it gets the address Caddy saw;
+#   on /api/auth/* (and /convex/http/* isn't served at all): it gets the address Caddy saw;
 # - behind a trusted proxy (--public-url mode), the address from the proxy's X-Forwarded-For
 #   is used, the rightmost one it didn't add, not the leftmost a client sent;
 # - from a peer that isn't trusted, X-Forwarded-For is ignored.
@@ -71,7 +71,9 @@ front ''
 spoof='X-Trioditis-Client-IP: 6.6.6.6'
 forged='X-Forwarded-For: 7.7.7.7'
 expect "$(seen /api/auth/sign-in/email "$spoof" "$forged")" "$client_ip" "a spoofed address doesn't reach Better Auth"
-expect "$(seen /convex/http/api/auth/sign-in/email "$spoof" "$forged")" "$client_ip" "nor Convex's HTTP actions under /convex/http"
+# Convex's HTTP actions are reached only at /api/auth/* and the rest of @site: /convex/http/* is
+# a 404 (deploy/test/caddy-routes.sh), so nothing a client sends gets there either.
+expect "$(seen /convex/http/api/auth/sign-in/email "$spoof" "$forged")" "" "nor Convex's HTTP actions under /convex/http, which aren't served"
 expect "$(seen /convex/api/query "$spoof")" "$client_ip" "nor the Convex API"
 
 # Behind a proxy (the client), trusted.
@@ -81,6 +83,15 @@ expect "$(seen /api/auth/sign-in/email 'X-Forwarded-For: 6.6.6.6, 7.7.7.7')" 7.7
   "the rightmost address it didn't add, not the leftmost a client sent"
 expect "$(seen /api/auth/sign-in/email "$spoof" 'X-Forwarded-For: 7.7.7.7')" 7.7.7.7 \
   "and a spoofed X-Trioditis-Client-IP is still replaced"
+
+# Behind another server's edge (install.sh --edge-network): the edge (here the client) is
+# trusted by its network's subnet, and the proxy in front of it by its address; the edge appends
+# the proxy's address. The client is the one the proxy saw, through both hops, whatever it sent.
+front "$client_ip/32 198.51.100.7/32"
+expect "$(seen /api/auth/sign-in/email 'X-Forwarded-For: 203.0.113.9, 198.51.100.7')" 203.0.113.9 \
+  "behind an edge and a proxy, the client is the one the proxy saw"
+expect "$(seen /api/auth/sign-in/email "$spoof" 'X-Forwarded-For: 6.6.6.6, 203.0.113.9, 198.51.100.7')" 203.0.113.9 \
+  "and what the client sent itself, X-Forwarded-For or X-Trioditis-Client-IP, doesn't change it"
 
 # A peer that isn't trusted.
 front 192.0.2.0/24

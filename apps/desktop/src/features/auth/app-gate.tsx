@@ -26,6 +26,8 @@ import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
 import { authClient, convexTokenFor } from '~/lib/auth-client.ts'
 import { config } from '~/lib/config.ts'
 import { passkeysUnavailable } from '~/lib/desktop.ts'
+import { framed } from '~/lib/framed.ts'
+import { OwnPageButton } from './own-page.tsx'
 import { convex } from '~/lib/convex.ts'
 import { canKeepKeys, KeepRefused, loadIdentity, onFence, saveToken, storeIdentity } from '~/lib/keys.ts'
 import {
@@ -1066,6 +1068,13 @@ function Unlock({
    * Opens the key with a passkey backup: with the PRF output signing in just gave (`given`), or by
    * asking one of this key's passkeys for it now.
    */
+  // A passkey that didn't unlock, in a frame, offers the app's own page (lib/framed.ts).
+  const [passkeyFailed, setPasskeyFailed] = useState(false)
+  function failPasskey(message: string) {
+    setPasskeyFailed(true)
+    return fail(message)
+  }
+
   async function unlockWithPasskey(given?: PrfResult) {
     setBusy('passkey')
     setError(null)
@@ -1073,7 +1082,7 @@ function Unlock({
     try {
       prf = given ?? (await evaluatePasskeys(passkeys))
     } catch (e) {
-      return fail(
+      return failPasskey(
         e instanceof PasskeyCancelled
           ? 'Unlocking with a passkey was cancelled. Try again, or use your password.'
           : e instanceof NoPrf
@@ -1082,12 +1091,12 @@ function Unlock({
       )
     }
     const backup = passkeys.find((b) => b.credentialId === prf.credentialId)
-    if (!backup) return fail('That passkey doesn’t unlock your key. Use another, or your password.')
+    if (!backup) return failPasskey('That passkey doesn’t unlock your key. Use another, or your password.')
     let keyPair: KeyPair
     try {
       keyPair = await openPasskeyBackup(backup, prf, userId, fromBase64Url(publicKey))
     } catch {
-      return fail('That passkey’s backup didn’t open your key. Use your password, then add the passkey again.')
+      return failPasskey('That passkey’s backup didn’t open your key. Use your password, then add the passkey again.')
     }
     await keep(keyPair)
   }
@@ -1163,6 +1172,9 @@ function Unlock({
             <KeyRound className="size-4" /> Unlock with a passkey
           </Button>
         ) : null}
+        {/* In a frame the page around the app may refuse the passkey, or its authenticator give no
+            PRF output there: the password and recovery key stay here, and its own page is offered. */}
+        {framed && passkeyFailed ? <OwnPageButton path="/" size="lg" block className="mt-2" /> : null}
         {passkeys.length > 0 && passkeysUnavailable ? (
           <p className="mt-2 text-center text-sm text-muted-foreground">
             {passkeysUnavailable} Unlock with your password or recovery key here, or use your passkey in a browser.

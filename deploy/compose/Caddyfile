@@ -33,12 +33,28 @@ http://127.0.0.1:8090 {
 	# value a client sent, since /convex/http/* reaches the same HTTP actions as /api/auth/*.
 	request_header X-Trioditis-Client-IP {client_ip}
 
+	# Which sites may show the app in a frame: its own, and the origins install.sh
+	# --frame-ancestors gives (empty unless given). On every response, so no page of the site can
+	# be framed by anyone else. Added, never set over, so a policy a response already carries
+	# still holds too: browsers enforce every one.
+	header +Content-Security-Policy "frame-ancestors 'self' {$TRIODITIS_FRAME_ANCESTORS}"
+
 	encode zstd gzip
 
 	# The Convex client API and its websocket, under a prefix the client keeps
-	# (http://host/convex → ws://host/convex/api/<version>/sync).
-	handle_path /convex/* {
+	# (http://host/convex → ws://host/convex/api/<version>/sync): exactly the paths the clients
+	# call (the web and desktop apps' sync, queries, mutations and actions). Port 3210 also serves
+	# the deployment's admin and deploy API, which only the functions job uses, on the internal
+	# network; everything else under /convex, the bare prefix included, is a 404 here. A path a
+	# client needs is added to this list by name, never by widening it to a prefix.
+	@convex_client path_regexp ^/convex/api/(query|query_ts|query_at_ts|mutation|action|function|debug_event|[0-9][0-9A-Za-z.+-]*/sync)$
+	handle @convex_client {
+		uri strip_prefix /convex
 		reverse_proxy backend:3210
+	}
+	@convex_other path /convex /convex/*
+	handle @convex_other {
+		respond 404
 	}
 
 	# Convex HTTP actions: Better Auth, and the MCP server with its OAuth discovery.

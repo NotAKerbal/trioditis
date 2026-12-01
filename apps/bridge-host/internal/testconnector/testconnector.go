@@ -1,8 +1,8 @@
 // Package testconnector is a bridgev2 network connector for the bridge host's own tests. It
-// is not a network: nothing registers it, and only tests import it, so it is never part of
-// the bridge-host binary. It logs in with any username, takes incoming messages from Go
-// calls, records what it is asked to send, and can be told to make sends fail or become
-// ambiguous.
+// is not a network: tests import it, and only a build with -tags fixture registers it, as the
+// test fixture's network (internal/networks/fixture.go), so it is never part of a server's
+// bridge-host binary. It logs in with any username, takes incoming messages from Go calls,
+// records what it is asked to send, and can be told to make sends fail or become ambiguous.
 package testconnector
 
 import (

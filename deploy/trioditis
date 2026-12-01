@@ -3,7 +3,9 @@
 # e.g. `deploy/trioditis ps`, `deploy/trioditis logs -f gateway`, `deploy/trioditis down`.
 # Also `deploy/trioditis backup <dir>`, `deploy/trioditis restore <backup>`,
 # `deploy/trioditis keys export|import <file>` and `deploy/trioditis create-admin <email>`:
-# see docs/deploy.md.
+# see docs/deploy.md. For a server another one manages (docs/deploy.md, Managed by another
+# server): `hold [--check]` and `start-bridges` (the bridge hold), `update --to <commit> ...`
+# (deploy/install/update.sh), `jwks-check`, `backup-check <backup>` and `config --all-profiles`.
 #
 # What backup guards against (docs/deploy.md, Backup): the operator's mistakes, a second
 # trioditis command at the same time, other Compose projects on the same Docker, interrupts,
@@ -18,6 +20,10 @@ env_file="$here/.env"
 # shellcheck source=deploy/scripts/env.sh
 . "$here/scripts/env.sh"
 env_names_file="$here/install/env-names"
+# The bridge hold and the update marker: hold_state, hold_activate, hold_complete, hold_check,
+# update_file, marker_value.
+# shellcheck source=deploy/scripts/lifecycle.sh
+. "$here/scripts/lifecycle.sh"
 # One backup, install or other write command for this install at a time: they stop and
 # start the server under each other. install.sh takes the same lock. A command run by one
 # that holds it (the updater's backup and restore, or a restore's own backup and install) is
@@ -27,6 +33,13 @@ take_lock() {
   command -v flock >/dev/null || { echo "This command needs flock (util-linux)." >&2; exit 1; }
   if ! { [ -e /dev/fd/9 ] && [ /dev/fd/9 -ef "$here/.operation.lock" ]; }; then exec 9>"$here/.operation.lock"; fi
   flock -n 9 || { echo "Another backup, install or change to this install is running." >&2; exit 1; }
+  locked=1
+  # A bridge hold whose activation was cut off is finished before anything else (lifecycle.sh).
+  # Before the install's project is known (a restore, a backup), that's done once it is, below.
+  [ -z "${project:-}" ] || finish_hold
+}
+finish_hold() {
+  hold_complete || { echo "Couldn't finish holding the bridges (deploy/.bridge-hold): their containers are still there. Run this again." >&2; exit 1; }
 }
 # A restore takes the lock before anything else, so whether there's an install here is decided
 # under it.
@@ -81,6 +94,7 @@ fi
 # default), whatever COMPOSE_PROJECT_NAME says: it names the volumes that hold the data.
 project=$(printf '%s\n' "$env_text" | env_value COMPOSE_PROJECT_NAME)
 project=${project:-trioditis}
+[ "${locked:-0}" = 0 ] || [ "$fresh" = 1 ] || finish_hold
 # deploy/.env is the only source of the install's settings and secrets, so every variable it
 # sets, every one the compose files read, and every COMPOSE_* one (Compose's own settings,
 # found in the environment, since new ones appear) are dropped here: an exported one
@@ -924,6 +938,8 @@ $name=$(value_in "$name" "$env_text")"
       [ -z "$recovery" ] || echo "To go back to the server as it was: deploy/trioditis restore $recovery" >&2
       exit 1
     fi
+    # An update under way (deploy/.update) ends with a restore: the data is the backup's now.
+    marker_remove "$(update_file)" || echo "Couldn't remove deploy/.update; remove it by hand." >&2
     echo "Restored project $project from $source_dir."
     echo "Sends that were on their way when the backup was taken are marked unknown, not sent again: each person sees them and decides."
     [ -z "$recovery" ] || echo "The server as it was before is backed up in $recovery."
@@ -988,6 +1004,114 @@ BACKUP_KEY=$backup_key"
       echo "Imported the server's private keys into deploy/.env. Run deploy/install/install.sh to start the server."
     fi
     ;;
+  hold)
+    case "${2:-}" in
+      '')
+        # The crash-safe activation (lifecycle.sh, hold_activate): restart policies off, the hold
+        # written as activating, every bridge container removed, then active.
+        take_lock
+        check_env_text
+        hold_activate || { echo "Couldn't hold the bridges (above). Run this again: until it succeeds, hold --check fails." >&2; exit 1; }
+        echo "The bridges are held: no bridge host's container exists, and nothing starts one until deploy/trioditis start-bridges."
+        ;;
+      --check)
+        [ $# -eq 2 ] || { echo "Usage: deploy/trioditis hold [--check]" >&2; exit 2; }
+        if message=$(hold_check); then
+          echo "Held: the hold is active and the project has no bridge container."
+        else
+          echo "$message" >&2
+          exit 1
+        fi
+        ;;
+      *) echo "Usage: deploy/trioditis hold [--check]" >&2; exit 2 ;;
+    esac
+    ;;
+  start-bridges)
+    [ $# -eq 1 ] || { echo "Usage: deploy/trioditis start-bridges" >&2; exit 2; }
+    take_lock
+    check_env_text
+    if [ -e "$here/.restore-settle" ] || [ -n "$(value_in RESTORE_PENDING "$env_text")" ]; then
+      echo "A restore's sends aren't settled yet: run deploy/install/install.sh first." >&2
+      exit 1
+    fi
+    if [ -e "$(update_file)" ] && [ "$(marker_value "$(update_file)" phase)" != installed ]; then
+      echo "An update is under way and isn't installed yet (deploy/.update), so the bridges stay held." >&2
+      exit 1
+    fi
+    # The bridge hosts wait for the gateway, which must be up and healthy.
+    gateway=$(compose ps -q gateway 2>/dev/null | head -1)
+    [ -n "$gateway" ] && [ "$(docker inspect -f '{{.State.Status}}/{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$gateway" 2>/dev/null)" = running/healthy ] ||
+      { echo "The gateway isn't running and healthy, so no bridge host was started: start the server first (deploy/install/install.sh)." >&2; exit 1; }
+    bridges=$(compose config --services | grep -x 'bridge-.*' || true)
+    marker_remove "$(hold_file)" || { echo "Couldn't remove deploy/.bridge-hold." >&2; exit 1; }
+    if [ -n "$bridges" ]; then
+      # shellcheck disable=SC2086 # one service per word
+      compose up -d --no-deps $bridges || { echo "Starting the bridge hosts failed (above). The hold is lifted: run this again." >&2; exit 1; }
+      for bridge in $bridges; do
+        deadline=$(($(date +%s) + 120))
+        state=unknown
+        while [ "$(date +%s)" -lt "$deadline" ]; do
+          state=$(docker inspect -f '{{.State.Status}}/{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$(compose ps -q "$bridge" | head -1)" 2>/dev/null) || state=unknown
+          case "$state" in running/healthy | running/none) break ;; esac
+          sleep 2
+        done
+        case "$state" in running/healthy | running/none) ;; *) echo "$bridge didn't become healthy ($state)." >&2 && exit 1 ;; esac
+      done
+    fi
+    echo "The bridges are started: $(echo $bridges)."
+    ;;
+  jwks-check)
+    # The backend's own fetch of the sign-in keys from the public address, as the installer's
+    # last check makes it, but failing (non-zero) rather than warning: a 2xx with a JSON key set,
+    # within 30 tries. Prints only the status.
+    [ $# -eq 1 ] || { echo "Usage: deploy/trioditis jwks-check" >&2; exit 2; }
+    check_env_text
+    public_url=$(value_in PUBLIC_URL "$env_text")
+    [ -n "$public_url" ] || { echo "deploy/.env has no PUBLIC_URL." >&2; exit 1; }
+    status=000
+    # TRIODITIS_JWKS_TRIES only shortens it for deploy/test.
+    for _ in $(seq "${TRIODITIS_JWKS_TRIES:-30}"); do
+      answer=$(compose exec -T backend curl -sS --max-time 5 -w '\n%{http_code}' "$public_url/api/auth/convex/jwks" 2>/dev/null || true)
+      status=${answer##*"
+"}
+      case "$status" in [0-9][0-9][0-9]) ;; *) status=000 ;; esac
+      case "$status:${answer%"
+"*}" in 2??:*'"keys"'*) echo "jwks-check: the backend fetched the sign-in keys from $public_url (HTTP $status)." && exit 0 ;; esac
+      sleep 2
+    done
+    echo "jwks-check: the backend couldn't fetch the sign-in keys from $public_url (last: HTTP $status)." >&2
+    exit 1
+    ;;
+  backup-check)
+    # Whether a backup opens with this install's BACKUP_KEY: its settings are decrypted (in
+    # memory, never printed) and must name the project and version backup.info does. Prints
+    # backup.info's project= and version=.
+    [ $# -eq 2 ] || { echo "Usage: deploy/trioditis backup-check <backup directory>" >&2; exit 2; }
+    check_env_text
+    dir=$(cd "$2" 2>/dev/null && pwd -P) || { echo "No backup at $2." >&2; exit 1; }
+    [ -f "$dir/secrets.env.enc" ] && [ -f "$dir/archive.enc" ] && [ -f "$dir/backup.info" ] ||
+      { echo "$dir isn't a backup deploy/trioditis backup made." >&2; exit 1; }
+    backup_key=$(value_in BACKUP_KEY "$env_text")
+    [ -n "$backup_key" ] || { echo "deploy/.env has no BACKUP_KEY." >&2; exit 1; }
+    id=$(backup_id "$dir")
+    settings=$(crypt decrypt "$backup_key" "${id:+$id/settings}" <"$dir/secrets.env.enc") ||
+      { echo "The backup's settings don't open with this install's BACKUP_KEY." >&2; exit 1; }
+    info_version=$(marker_value "$dir/backup.info" version)
+    info_project=$(marker_value "$dir/backup.info" project)
+    [ "$(value_in TRIODITIS_VERSION "$settings")" = "$info_version" ] &&
+      [ "$(value_in COMPOSE_PROJECT_NAME "$settings")" = "$info_project" ] ||
+      { echo "The backup's settings and its backup.info don't agree on its version and project." >&2; exit 1; }
+    unset settings
+    printf 'project=%s\nversion=%s\n' "$info_project" "$info_version"
+    ;;
+  update)
+    # deploy/install/update.sh, holding the lock (on descriptor 9, which it and the backup and
+    # installer it runs use as they are).
+    shift
+    take_lock
+    check_env_text
+    exec bash "$here/install/update.sh" "$@"
+    ;;
   create-admin)
     [ $# -eq 2 ] || { echo "Usage: deploy/trioditis create-admin <email>" >&2; exit 2; }
     take_lock
@@ -1019,14 +1143,29 @@ BACKUP_KEY=$backup_key"
       config)
         # config shows the settings (secrets included) on the terminal; it never writes them
         # to a file, where they'd land readable, and unlocked.
+        all_profiles=0
         for arg in "$@"; do
           case "$arg" in
             -o* | --output | --output=* | -[!-]*o*)
               echo "deploy/trioditis config doesn't write a file ($arg): the output holds the server's secrets." >&2
               exit 2
               ;;
+            --all-profiles) all_profiles=1 ;;
           esac
         done
+        # --all-profiles: every service, whether its profile is enabled or not (every bridge
+        # host, Telegram's included), for a check of everything the install could ever run. It's
+        # Compose's --profile '*', a global option, which only this script may pass.
+        if [ "$all_profiles" = 1 ]; then
+          shift
+          count=$#
+          for arg in "$@"; do
+            [ "$arg" = --all-profiles ] || set -- "$@" "$arg"
+          done
+          shift "$count"
+          cd "$here/compose"
+          exec docker compose --env-file "$env_file" -p "$project" --profile '*' config "$@"
+        fi
         ;;
       ps | logs | top | images | ls | port | version | events) ;;
       # Those that may start something run only with a deploy/.env in the one form, so a
@@ -1042,12 +1181,31 @@ BACKUP_KEY=$backup_key"
               echo "A restore's sends aren't settled yet, so deploy/trioditis $1 won't start anything: run deploy/install/install.sh, which settles them first." >&2
               exit 1
             fi
+            # An update owns the server until it's finished or undone (deploy/install/update.sh).
+            if [ -e "$(update_file)" ]; then
+              echo "An update is under way (deploy/.update, to $(marker_value "$(update_file)" to)), so deploy/trioditis $1 won't start anything: finish it with deploy/trioditis update, or restore its backup." >&2
+              exit 1
+            fi
+            # Held bridges (deploy/.bridge-hold) are never started: naming one is refused, and
+            # without names Compose sees no profile enabled, so no bridge host is among what it
+            # starts. Only start-bridges lifts the hold.
+            if [ -n "$(hold_state)" ]; then
+              for arg in "$@"; do
+                case "$arg" in
+                  *bridge-*) echo "The bridges are held (deploy/.bridge-hold), so deploy/trioditis $1 won't touch $arg: deploy/trioditis start-bridges lifts the hold." >&2 && exit 1 ;;
+                esac
+              done
+              held_profiles=1
+            fi
             ;;
         esac
         ;;
       *) echo "deploy/trioditis doesn't know the command $1." >&2 && exit 2 ;;
     esac
     cd "$here/compose"
+    if [ "${held_profiles:-0}" = 1 ]; then
+      exec env COMPOSE_PROFILES= docker compose --env-file "$env_file" -p "$project" "$@"
+    fi
     exec docker compose --env-file "$env_file" -p "$project" "$@"
     ;;
 esac

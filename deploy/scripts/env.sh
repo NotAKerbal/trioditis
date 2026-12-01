@@ -8,8 +8,9 @@
 # ${…} to interpolate, no quotes, no spaces to trim, no # to start a comment). Three
 # exceptions, each only as wide as a value the installer writes needs:
 # - CONVEX_ADMIN_KEY may hold | (the backend's admin keys are <instance>|<hex>);
-# - CADDY_GLOBAL_OPTIONS, CADDY_TRUSTED_PROXIES and INSTALL_TRUSTED_PROXIES may be several
-#   such words, each separated by one space (Caddy reads them as separate tokens);
+# - CADDY_GLOBAL_OPTIONS, CADDY_TRUSTED_PROXIES, INSTALL_TRUSTED_PROXIES and
+#   INSTALL_FRAME_ANCESTORS may be several such words, each separated by one space (Caddy reads
+#   them as separate tokens);
 # - BRIDGE_PRIVATE_KEY, AGENT_ACCESS_PRIVATE_KEY and BACKUP_KEY must each be exactly a key:
 #   canonical unpadded base64url of 32 bytes, 43 characters.
 # And a few settings an operator writes by hand are narrower, so a typo stops the installer
@@ -44,7 +45,7 @@ env_check() {
       else if (name == "DEBIAN_SNAPSHOT") ok = value ~ /^(2[0-9][0-9][0-9][01][0-9][0-3][0-9]T[0-2][0-9][0-5][0-9][0-5][0-9]Z)?$/
       else if (name == "UPDATE_BACKUP_DIR") ok = value ~ /^(\/[A-Za-z0-9._~@+=,%-]+)*\/?$/ && value !~ /(^|\/)\.\.?(\/|$)/
       else if (name == "CONVEX_ADMIN_KEY") ok = value ~ /^[A-Za-z0-9._~:\/@+=,%|-]*$/
-      else if (name == "CADDY_GLOBAL_OPTIONS" || name == "CADDY_TRUSTED_PROXIES" || name == "INSTALL_TRUSTED_PROXIES") ok = words(value)
+      else if (name == "CADDY_GLOBAL_OPTIONS" || name == "CADDY_TRUSTED_PROXIES" || name == "INSTALL_TRUSTED_PROXIES" || name == "INSTALL_FRAME_ANCESTORS") ok = words(value)
       else ok = literal(value)
       if (!ok) { print "line " NR " (" name ") has a value that isn\047t literal"; bad = 1 }
     }

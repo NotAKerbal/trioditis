@@ -41,6 +41,8 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import { useSidebarLayout } from '~/data/chats.ts'
 import { authClient, derivedAuthPassword } from '~/lib/auth-client.ts'
 import { passkeysUnavailable } from '~/lib/desktop.ts'
+import { framed } from '~/lib/framed.ts'
+import { OwnPageButton } from '~/features/auth/own-page.tsx'
 import { errorMessage, sessionChanged } from '~/lib/errors.ts'
 import {
   addPasskey,
@@ -777,14 +779,22 @@ function Passkeys({ backups }: { backups: PasskeyBackup[] | undefined }) {
         ) : (
           <>
             {!unlocks && registeredHere ? (
-              <Button
-                size="sm"
-                loading={busy === credentialId}
-                disabled={busy !== null || !!passkeysUnavailable}
-                onClick={() => void useToUnlock(credentialId)}
-              >
-                Use to unlock
-              </Button>
+              // Setting a passkey to unlock asks it for its PRF output, which only the app's own
+              // page does (lib/framed.ts).
+              framed ? (
+                <OwnPageButton path="/?settings=keys" size="sm">
+                  Use to unlock
+                </OwnPageButton>
+              ) : (
+                <Button
+                  size="sm"
+                  loading={busy === credentialId}
+                  disabled={busy !== null || !!passkeysUnavailable}
+                  onClick={() => void useToUnlock(credentialId)}
+                >
+                  Use to unlock
+                </Button>
+              )
             ) : null}
             <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => setConfirming(credentialId)}>
               Remove
@@ -813,15 +823,22 @@ function Passkeys({ backups }: { backups: PasskeyBackup[] | undefined }) {
           ) : undefined
         }
       >
-        <Button
-          size="sm"
-          aria-label="Add a passkey"
-          loading={busy === 'add'}
-          disabled={busy !== null || !!passkeysUnavailable}
-          onClick={() => void add()}
-        >
-          <Plus className="size-4" /> Add
-        </Button>
+        {/* A frame can't make a passkey: it's added on the app's own page (lib/framed.ts). */}
+        {framed ? (
+          <OwnPageButton path="/?settings=keys" size="sm" aria-label="Add a passkey on the app’s own page">
+            Add
+          </OwnPageButton>
+        ) : (
+          <Button
+            size="sm"
+            aria-label="Add a passkey"
+            loading={busy === 'add'}
+            disabled={busy !== null || !!passkeysUnavailable}
+            onClick={() => void add()}
+          >
+            <Plus className="size-4" /> Add
+          </Button>
+        )}
       </Setting>
       {(passkeys.data ?? []).map((p) =>
         row(

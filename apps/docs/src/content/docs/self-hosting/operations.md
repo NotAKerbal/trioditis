@@ -41,12 +41,17 @@ Caddy serves everything from a single origin so Better Auth cookies and WebAuthn
 
 | Path                                     | Upstream                                                                           |
 | ---------------------------------------- | ---------------------------------------------------------------------------------- |
-| `/convex/*`                              | Convex client API & WebSocket sync (port `3210`, prefix stripped)                  |
+| `/convex/api/…`                          | Exactly the Convex client API & WebSocket sync (port `3210`, prefix stripped)      |
+| `/convex`, anything else under it        | `404`: Convex's admin and deploy API is never served                               |
 | `/api/auth/*`                            | Better Auth HTTP routes on Convex HTTP actions (port `3211`)                       |
 | `/mcp`, `/mcp/*`, `/.well-known/oauth-*` | MCP server & OAuth 2.1 discovery on Convex HTTP actions                            |
 | `/login-browser`                         | Isolated sign-in browser WebSocket via the gateway's public listener (port `8602`) |
 | `/config.json`                           | Runtime client config written by the installer (`Cache-Control: no-store`)         |
 | Everything else                          | Static web app (`apps/desktop`), falling back to `index.html`                      |
+
+Under `/convex`, only the paths the web and desktop apps call reach Convex: `/convex/api/` followed by `query`, `query_ts`, `query_at_ts`, `mutation`, `action`, `function`, `debug_event` or `<version>/sync`. Every other path under it, the bare `/convex` included, answers `404`. A path a client needs is added to that list by name in `deploy/compose/Caddyfile`, never by widening it.
+
+Every response carries `Content-Security-Policy: frame-ancestors 'self'`, so no other site can show the app in a frame. `install.sh --frame-ancestors <origins>` adds origins that may (for a server that shows the app in its own pages, see [Managed by Another Server](/self-hosting/managed/)).
 
 Caddy also listens on `127.0.0.1:8090` inside its container solely for Docker health checks.
 
@@ -98,7 +103,7 @@ TRIODITIS_PROJECT=trioditis-test deploy/install/install.sh \
 
 ## Bundle test suite
 
-`deploy/test/` validates encrypted backups, restore, key handling, updater safety, operation locks, port isolation, and Caddy IP headers against throwaway Compose projects without touching any live server:
+`deploy/test/` validates encrypted backups, restore, key handling, updater safety, operation locks, port isolation, Caddy's IP headers, routes and framing policy, the bridge hold, `update --to` and the installer's options for a managed server against throwaway Compose projects without touching any live server:
 
 ```sh
 deploy/test/run.sh                    # Full suite (~5 minutes)

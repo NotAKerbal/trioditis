@@ -4,6 +4,8 @@ import { toast } from '@trioditis/ui/toast'
 import { useState } from 'react'
 import { canNotify, notificationsAvailable } from '~/features/shell/notifications.ts'
 import { setPref, usePrefs, type NotificationDetail } from '~/lib/prefs.ts'
+import { framed } from '~/lib/framed.ts'
+import { OwnPageButton } from '~/features/auth/own-page.tsx'
 import { Group, Heading, Setting } from './layout.tsx'
 
 // What each choice puts in the system's notification history, outside what Trioditis seals.
@@ -31,12 +33,24 @@ export function Notifications() {
       <Heading title="Notifications" />
       <Group>
         <Setting title="Desktop notifications" about={supported ? undefined : 'This browser can’t show notifications.'}>
-          <Switch
-            checked={on}
-            disabled={!supported}
-            onCheckedChange={(v) => void turn(v)}
-            aria-label="Desktop notifications"
-          />
+          {/* A frame can't ask to show notifications: they're turned on on the app's own page
+              (lib/framed.ts), and can be turned off here. */}
+          {framed && !on && supported ? (
+            <OwnPageButton
+              path="/?settings=notifications"
+              size="sm"
+              aria-label="Turn on notifications on the app’s own page"
+            >
+              Turn on
+            </OwnPageButton>
+          ) : (
+            <Switch
+              checked={on}
+              disabled={!supported}
+              onCheckedChange={(v) => void turn(v)}
+              aria-label="Desktop notifications"
+            />
+          )}
         </Setting>
         {on ? (
           // Kept in view: what a notification shows can stay in the system's own history.

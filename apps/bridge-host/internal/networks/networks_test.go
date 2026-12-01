@@ -6,9 +6,15 @@ import (
 )
 
 // Every network the client knows has a bridge host entry, and each one built in makes its
-// connector from its defaults. Signal is only built in with -tags libsignal.
+// connector from its defaults. Signal is only built in with -tags libsignal, and the test
+// fixture's network only with -tags fixture.
 func TestEveryNetworkMakesItsConnector(t *testing.T) {
 	want := []string{"bluesky", "gmessages", "groupme", "gvoice", "instagram", "linkedin", "meta", "signal", "slack", "telegram", "twitter", "whatsapp"}
+	// The test fixture's network, only in a build with -tags fixture (fixture.go).
+	if fixtureBuiltIn {
+		want = append(want, "fixture")
+		slices.Sort(want)
+	}
 	if got := Names(); !slices.Equal(got, want) {
 		t.Fatalf("networks: got %v, want %v", got, want)
 	}

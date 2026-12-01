@@ -15,6 +15,8 @@ import { desktop, passkeysUnavailable, serverSwitcher } from '~/lib/desktop.ts'
 import { holdPassword } from '~/lib/pending-password.ts'
 import { holdPrf, signInWithPasskey } from '~/lib/passkeys.ts'
 import { peekConsentReturn } from '~/lib/agent-connect.ts'
+import { framed } from '~/lib/framed.ts'
+import { OwnPageButton } from '~/features/auth/own-page.tsx'
 
 export const Route = createFileRoute('/sign-in')({ component: SignIn })
 
@@ -28,6 +30,9 @@ function SignIn() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<'password' | 'passkey' | null>(null)
+  // In a frame, a passkey may be refused by the page around the app, or not offered at all: once
+  // one fails, the app's own page is offered beside the password (lib/framed.ts).
+  const [passkeyFailed, setPasskeyFailed] = useState(false)
   // After a sign-out that couldn't confirm removing the key from this device (lib/sign-out.ts).
   const [keyUnconfirmed] = useState(() => new URLSearchParams(window.location.search).get('key') === 'unconfirmed')
   // An agent's consent page sent the person here to sign in first: back there afterwards.
@@ -74,6 +79,7 @@ function SignIn() {
       error: error instanceof TypeError ? new Error(UNREACHABLE) : error,
     }))
     setBusy(null)
+    setPasskeyFailed('error' in result)
     if ('error' in result)
       return setError(
         tooManyAttempts(result.error, lastRetryAfter()) ??
@@ -165,6 +171,7 @@ function SignIn() {
       >
         <KeyRound className="size-4" /> Sign in with a passkey
       </Button>
+      {framed && passkeyFailed ? <OwnPageButton path="/sign-in" size="lg" block className="mt-2" /> : null}
       {passkeysUnavailable ? (
         <p className="mt-3 text-center text-sm text-muted-foreground">
           {passkeysUnavailable} Sign in with your password here, or use your passkey in a browser.

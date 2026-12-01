@@ -123,7 +123,9 @@ if install; then status=0; else status=$?; fi
   [ -z "$(value BRIDGE_PRIVATE_KEY)" ] && check ok "half a key pair stops the install, pointing to keys import" ||
   check fail "half a key pair stops the install, pointing to keys import"
 install --new-server-keys || true
-[ "$(value BRIDGE_PUBLIC_KEY)" = stub-public ] && [ "$(value BRIDGE_PRIVATE_KEY)" = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ] &&
+# The new pair comes from deploy/scripts/gen-keys.sh: a key, not the half that was there.
+[ "$(value BRIDGE_PUBLIC_KEY)" != old-public ] && printf '%s\n' "$(value BRIDGE_PUBLIC_KEY)" | grep -qxE '[A-Za-z0-9_-]{43}' &&
+  printf '%s\n' "$(value BRIDGE_PRIVATE_KEY)" | grep -qxE '[A-Za-z0-9_-]{43}' &&
   [ "$(value AGENT_ACCESS_PUBLIC_KEY)" = agent-public ] && [ "$(value AGENT_ACCESS_PRIVATE_KEY)" = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA ] &&
   check ok "--new-server-keys makes a new pair for that half only" || check fail "--new-server-keys makes a new pair for that half only"
 

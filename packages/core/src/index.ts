@@ -15,6 +15,9 @@ export const NETWORKS = [
   'linkedin',
   'twitter',
   'bluesky',
+  // A stand-in network for tests (apps/bridge-host/internal/networks/fixture.go): only a test
+  // install bridges it, and nothing offers it anywhere else.
+  'fixture',
 ] as const
 export type Network = (typeof NETWORKS)[number]
 

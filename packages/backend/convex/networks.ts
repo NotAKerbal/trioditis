@@ -162,6 +162,8 @@ export const catalog = query({
     const now = Date.now()
     const result = []
     for (const info of Object.values(NETWORK_INFO)) {
+      // A test network (the fixture) is listed only on a test install that bridges it.
+      if (info.testOnly && !bridged.has(info.network)) continue
       result.push({
         network: info.network,
         name: info.name,

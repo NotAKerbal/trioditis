@@ -7,6 +7,8 @@
 #   deploy/install/install.sh --domain chat.example.com   # HTTPS with ACME
 #   deploy/install/install.sh --networks whatsapp,signal  # only these bridge hosts, not all
 #   deploy/install/install.sh --no-updater                # update it by hand, not from the app
+#   deploy/install/install.sh --public-url https://chat.example.com --edge-network apps-chat \
+#     --trusted-proxies 192.168.1.5/32 --proxy-address 192.168.1.5   # behind another server's edge
 #
 # It's safe to run again: settings and secrets are kept in deploy/.env, so a rerun with no
 # options keeps the install as it is, and an option changes only its own setting. A rerun
@@ -25,7 +27,7 @@ warn() { printf '\033[33mwarning:\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
   cat <<'EOF'
 Options (each one is kept for later reruns):
   --local              Serve plain HTTP on a port, with no domain (the default)
@@ -64,6 +66,32 @@ Options (each one is kept for later reruns):
                        docs/deploy.md, Updates)
   --no-setup-link      Don't print the admin setup link (the updater's runs, whose output
                        goes to a log). Not kept for reruns
+  --edge-network <name>
+                       With --public-url: serve through another server's edge on the Docker
+                       network <name> (made by that server) instead of a published port.
+                       Caddy publishes nothing, joins it as messages-web, and trusts its
+                       subnets and --trusted-proxies (required: the proxy in front of the
+                       edge). '' goes back to a published port
+  --proxy-address <IPv4>
+                       With --public-url: the address of the proxy that serves it. The
+                       backend fetches sign-in keys from there (as the public name) rather
+                       than through DNS, and no hairpin is looked for. '' to stop
+  --frame-ancestors <origins>
+                       Origins, besides this one, that may show the app in a frame (comma-
+                       separated https:// origins; default none). '' for none
+  --prepare-only       Write the settings, secrets, key pairs and runtime files, then stop,
+                       without calling Docker at all. A later run without it starts the server.
+                       Not kept for reruns
+  --if-changed         Do nothing (no build, no function deploy, no restart) when this commit
+                       and these settings are what's installed and running already. Not kept
+  --images-from <tag>  Use the images built earlier under <tag> (build-images.sh) instead of
+                       building: each is checked, then tagged :local. Not kept for reruns
+  --image-ids <file>   With --images-from: the IDs each image must have, as build-images.sh
+                       --print-ids wrote them (name=sha256:...); any other refuses
+  --update-backup <dir>
+                       Run by deploy/trioditis update --to: <dir> is the backup the update
+                       took at the version installed before, which the database-image check
+                       accepts as that version's. Not kept for reruns
   --without-backup     Upgrade even though this version changes the database images and
                        there's no backup from the version installed now (docs/deploy.md,
                        Upgrade). Not kept for reruns
@@ -71,14 +99,21 @@ EOF
 }
 
 # Each option stays unset unless it's passed, so the saved setting applies.
-unset -v mode port host bind proxy_url trusted domain networks telegram_api_id telegram_api_hash updater
+unset -v mode port host bind proxy_url trusted domain networks telegram_api_id telegram_api_hash updater \
+  edge_network proxy_address frame_ancestors
 local_flag=0
 new_server_keys=0
 setup_link=1
 without_backup=0
+prepare_only=0
+if_changed=0
+images_from=''
+image_ids=''
+update_backup=''
 while [ $# -gt 0 ]; do
   case "$1" in
-    --port | --host | --bind | --public-url | --trusted-proxies | --domain | --networks | --telegram-api-id | --telegram-api-hash)
+    --port | --host | --bind | --public-url | --trusted-proxies | --domain | --networks | --telegram-api-id | --telegram-api-hash | \
+      --edge-network | --proxy-address | --frame-ancestors | --images-from | --image-ids | --update-backup)
       [ $# -ge 2 ] || die "$1 needs a value."
       ;;
   esac
@@ -98,6 +133,14 @@ while [ $# -gt 0 ]; do
     --no-updater) updater=0 ;;
     --no-setup-link) setup_link=0 ;;
     --without-backup) without_backup=1 ;;
+    --edge-network) edge_network=$2; shift ;;
+    --proxy-address) proxy_address=$2; shift ;;
+    --frame-ancestors) frame_ancestors=$2; shift ;;
+    --prepare-only) prepare_only=1 ;;
+    --if-changed) if_changed=1 ;;
+    --images-from) images_from=$2; shift ;;
+    --image-ids) image_ids=$2; shift ;;
+    --update-backup) update_backup=$2; shift ;;
     -h | --help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -107,48 +150,59 @@ done
 if [ -n "${domain+set}" ] && { [ "$local_flag" = 1 ] || [ -n "${proxy_url:-}" ]; }; then
   die "Pick one: --domain, or local mode (--local, --public-url)."
 fi
+[ -z "$image_ids" ] || [ -n "$images_from" ] || die "--image-ids goes with --images-from."
+[ -z "$images_from" ] || [[ "$images_from" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || die "--images-from takes an image tag."
+[ "$images_from" != local ] || die "--images-from local would tag the images as themselves; give the tag they were built under."
+if [ "$prepare_only" = 1 ] && { [ -n "$images_from" ] || [ -n "$update_backup" ] || [ "$if_changed" = 1 ]; }; then
+  die "--prepare-only starts nothing, so it takes no --images-from, --update-backup or --if-changed."
+fi
 # --public-url is a local-mode setting, so passing it switches to local mode.
 [ -z "${proxy_url+set}" ] || [ -n "${domain+set}" ] || mode=local
 local_flags_given="${port+--port }${host+--host }${bind+--bind }"
 
 # --- Prerequisites ------------------------------------------------------------------------
 
-command -v docker >/dev/null || die "Docker isn't installed. Install Docker Engine and the Compose plugin, then run this again."
-docker compose version >/dev/null 2>&1 || die "The Docker Compose plugin isn't installed (docker compose)."
-docker info >/dev/null 2>&1 || die "Can't talk to Docker. Add yourself to the docker group (and log in again), or run this as a user who can."
-# The sign-in browser's network gives the server no address only from Docker 28 on
-# (compose.yml, signin); an older Docker would leave the server's own services reachable from
-# the browser.
-docker_major=$(docker info --format '{{.ServerVersion}}' 2>/dev/null | cut -d. -f1)
-case "$docker_major" in
-  '' | *[!0-9]*) die "Can't tell which Docker Engine this is (docker info)." ;;
-esac
-[ "$docker_major" -ge 28 ] || die "Trioditis needs Docker Engine 28 or later; this is $(docker info --format '{{.ServerVersion}}'). Upgrade Docker, then run this again."
-
 case "$(uname -m)" in
   x86_64 | amd64 | aarch64 | arm64) ;;
   *) die "Unsupported CPU architecture $(uname -m): Trioditis runs on x86_64 and arm64." ;;
 esac
 
-docker_root=$(docker info --format '{{.DockerRootDir}}')
-free_kib=$(df -Pk "$docker_root" 2>/dev/null | awk 'NR==2 {print $4}')
-if [ -n "${free_kib:-}" ] && [ "$free_kib" -lt $((8 * 1024 * 1024)) ]; then
-  die "Less than 8 GiB free where Docker keeps its data ($docker_root). Building the images needs about 4 GiB, and the server needs room to grow."
-fi
+# Docker's, for starting the server. --prepare-only never calls Docker (it may run before
+# Docker can be reached, and must change nothing there), so these wait for the run that starts it.
+docker_checks() {
+  command -v docker >/dev/null || die "Docker isn't installed. Install Docker Engine and the Compose plugin, then run this again."
+  docker compose version >/dev/null 2>&1 || die "The Docker Compose plugin isn't installed (docker compose)."
+  docker info >/dev/null 2>&1 || die "Can't talk to Docker. Add yourself to the docker group (and log in again), or run this as a user who can."
+  # The sign-in browser's network gives the server no address only from Docker 28 on
+  # (compose.yml, signin); an older Docker would leave the server's own services reachable from
+  # the browser.
+  docker_major=$(docker info --format '{{.ServerVersion}}' 2>/dev/null | cut -d. -f1)
+  case "$docker_major" in
+    '' | *[!0-9]*) die "Can't tell which Docker Engine this is (docker info)." ;;
+  esac
+  [ "$docker_major" -ge 28 ] || die "Trioditis needs Docker Engine 28 or later; this is $(docker info --format '{{.ServerVersion}}'). Upgrade Docker, then run this again."
 
-# Encryption at rest is the disk's job in Phase 0: the connectors keep some state (names,
-# phone numbers, history not yet imported) in plaintext in the bridge database. This only
-# sees dm-crypt on this machine's own block devices, so it can't vouch for encryption below
-# a VM or done some other way.
-encrypted_volume() {
-  local source
-  source=$(findmnt -no SOURCE -T "$1" 2>/dev/null | head -1) || return 1
-  [ -n "$source" ] || return 1
-  lsblk -s -no TYPE "$source" 2>/dev/null | grep -qx crypt
+  docker_root=$(docker info --format '{{.DockerRootDir}}')
+  free_kib=$(df -Pk "$docker_root" 2>/dev/null | awk 'NR==2 {print $4}')
+  if [ -n "${free_kib:-}" ] && [ "$free_kib" -lt $((8 * 1024 * 1024)) ]; then
+    die "Less than 8 GiB free where Docker keeps its data ($docker_root). Building the images needs about 4 GiB, and the server needs room to grow."
+  fi
+
+  # Encryption at rest is the disk's job in Phase 0: the connectors keep some state (names,
+  # phone numbers, history not yet imported) in plaintext in the bridge database. This only
+  # sees dm-crypt on this machine's own block devices, so it can't vouch for encryption below
+  # a VM or done some other way.
+  encrypted_volume() {
+    local source
+    source=$(findmnt -no SOURCE -T "$1" 2>/dev/null | head -1) || return 1
+    [ -n "$source" ] || return 1
+    lsblk -s -no TYPE "$source" 2>/dev/null | grep -qx crypt
+  }
+  if ! encrypted_volume "$docker_root"; then
+    warn "Docker's data ($docker_root) doesn't look like it's on an encrypted volume. Trioditis seals stored messages, but the network connectors keep names, phone numbers and history not yet imported in plaintext, so put this server's disk (and its backups) on encrypted storage. If it's encrypted in a way this can't see, such as on the VM host, ignore this. See https://docs.trioditis.app/self-hosting/backup-and-keys/#encryption-at-rest."
+  fi
 }
-if ! encrypted_volume "$docker_root"; then
-  warn "Docker's data ($docker_root) doesn't look like it's on an encrypted volume. Trioditis seals stored messages, but the network connectors keep names, phone numbers and history not yet imported in plaintext, so put this server's disk (and its backups) on encrypted storage. If it's encrypted in a way this can't see, such as on the VM host, ignore this. See https://docs.trioditis.app/self-hosting/backup-and-keys/#encryption-at-rest."
-fi
+[ "$prepare_only" = 1 ] || docker_checks
 
 # One install, backup or other write command for this install at a time (deploy/trioditis
 # takes the same lock): they stop and start the server under each other.
@@ -190,6 +244,21 @@ check_option() {
 # Several ranges, separated by commas or single spaces.
 [ -z "${trusted+set}" ] || literal_setting INSTALL_TRUSTED_PROXIES "${trusted//,/ }" ||
   die "--trusted-proxies must be one line of ranges (A-Z a-z 0-9 . _ ~ : / @ + = % -), separated by commas or single spaces."
+[ -z "${edge_network:-}" ] || [[ "$edge_network" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ ]] ||
+  die "--edge-network takes the name of a Docker network (letters, digits, . _ -)."
+ipv4_octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+[ -z "${proxy_address:-}" ] || [[ "$proxy_address" =~ ^$ipv4_octet(\.$ipv4_octet){3}$ ]] ||
+  die "--proxy-address takes the proxy's IPv4 address, such as 192.168.1.5."
+# The origins that may frame the app, kept space-separated: each an origin with no path, https://
+# or, for a test on this machine, http:// on the loopback.
+if [ -n "${frame_ancestors+set}" ]; then
+  frame_ancestors=$(printf '%s' "$frame_ancestors" | tr ',' ' ' | xargs)
+  for origin in $frame_ancestors; do
+    [[ "$origin" =~ ^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$ ]] ||
+      [[ "$origin" =~ ^http://(localhost|127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})(:[0-9]{1,5})?$ ]] ||
+      die "--frame-ancestors takes origins with no path, such as https://home.example.com, separated by commas ($origin isn't one)."
+  done
+fi
 # deploy/.env appears with the first setting saved, after the options are checked, so an
 # install exists exactly when it does. It's read once, here, and kept in memory: a read that
 # fails stops the install, rather than looking like missing settings and secrets.
@@ -220,6 +289,35 @@ if [ -e "$here/.restore-settle" ]; then
     die "A restore didn't finish replacing the data and settings (deploy/.restore-settle says ${restore_state:-nothing}), so nothing was started. Run the restore again, or restore the backup it made of the server first."
 elif [ -n "$(get RESTORE_PENDING)" ]; then
   die "deploy/.env says a restore is under way, but deploy/.restore-settle is gone, so nothing was started. Run the restore again."
+fi
+# The bridge hold and the update marker (deploy/scripts/lifecycle.sh).
+# shellcheck source=deploy/scripts/lifecycle.sh
+. "$here/scripts/lifecycle.sh"
+# An update (deploy/trioditis update --to) owns the server from before its backup until it's
+# done: this runs then only as its own step (--update-backup naming its backup), or inside a
+# restore (deploy/.restore-settle), which is how an update is undone. Anything else would start
+# the old version on data the update may have changed, or take writes its backup doesn't have.
+update_from=''
+if [ -e "$(update_file)" ]; then
+  update_from=$(marker_value "$(update_file)" from)
+  if [ -z "$update_backup" ] && [ ! -e "$here/.restore-settle" ]; then
+    die "An update is under way (deploy/.update: from ${update_from:-?} to $(marker_value "$(update_file)" to)), so nothing was started. Finish it (deploy/trioditis update --to <commit> --resume), or go back by restoring its backup (deploy/trioditis restore $(marker_value "$(update_file)" backup))."
+  fi
+elif [ -n "$update_backup" ]; then
+  die "--update-backup is for deploy/trioditis update --to, and no update is under way (no deploy/.update)."
+fi
+# --update-backup: the backup must be the update's own, at the version it updates from, in all
+# three records: deploy/.update, deploy/.last-backup (which the database-image check reads) and
+# the backup's own backup.info.
+if [ -n "$update_backup" ]; then
+  update_backup=$(cd "$update_backup" 2>/dev/null && pwd -P) || die "No backup at --update-backup's directory."
+  [ "$(marker_value "$(update_file)" backup)" = "$update_backup" ] ||
+    die "deploy/.update doesn't name $update_backup as the update's backup."
+  [[ "$update_from" =~ ^[0-9a-f]{40}$ ]] || die "deploy/.update doesn't say which version the update is from."
+  [ "$(marker_value "$here/.last-backup" path)" = "$update_backup" ] && [ "$(marker_value "$here/.last-backup" version)" = "$update_from" ] ||
+    die "deploy/.last-backup doesn't name $update_backup at version $update_from, so it isn't the last backup of the version installed before."
+  [ "$(marker_value "$update_backup/backup.info" version)" = "$update_from" ] ||
+    die "The backup in $update_backup isn't from version $update_from."
 fi
 # Writes the runtime config, $2, to path $1 through a private temp file beside it, then a
 # rename onto the exact name, so it's never half written and a symlink at the name is
@@ -298,6 +396,9 @@ if [ -z "${host+set}" ]; then
 fi
 trusted=${trusted-$(get INSTALL_TRUSTED_PROXIES)}
 trusted=${trusted//,/ }
+edge_network=${edge_network-$(get INSTALL_EDGE_NETWORK)}
+proxy_address=${proxy_address-$(get INSTALL_PROXY_ADDRESS)}
+frame_ancestors=${frame_ancestors-$(get INSTALL_FRAME_ANCESTORS)}
 # The networks with a bridge host: all of them unless the operator limits them. Which of those
 # members are offered is for admins to choose in the app. TRIODITIS_NETWORKS isn't read: before
 # INSTALL_NETWORKS, it held the networks offered (a choice that's now the admins'), so an
@@ -337,6 +438,14 @@ else
   [ "${#requested_networks[@]}" -gt 0 ] || die "Pick at least one network, or all."
   network_list=()
   for network in "${requested_networks[@]}"; do
+    # The test fixture's network (apps/bridge-host/internal/networks/fixture.go): a stand-in
+    # that delivers marker messages from a file, for testing updates and restores without a real
+    # account. Only by name, never in all, and its bridge host is built in only then.
+    if [ "$network" = fixture ]; then
+      warn "The fixture network is for tests only: it bridges no real network. Never enable it on a server people use."
+      [[ " ${network_list[*]} " == *" $network "* ]] || network_list+=("$network")
+      continue
+    fi
     [[ " ${supported_networks[*]} " == *" $network "* ]] ||
       die "Unknown network '$network'. This version supports: $(IFS=,; echo "${supported_networks[*]}" | sed 's/,/, /g'); or all."
     # Once each, so a network named twice still gets one bridge host.
@@ -408,6 +517,8 @@ if [ "$mode" = domain ]; then
   public_host=$domain
   public_url="https://$domain"
   [ -z "$trusted" ] || warn "--trusted-proxies only applies with --public-url; it's kept for that."
+  [ -z "$edge_network" ] && [ -z "$proxy_address" ] ||
+    die "--edge-network and --proxy-address go with --public-url, not domain mode. Pass '' to drop them."
   caddy_site=$domain
   caddy_global=''
   compose_files="$compose_files:compose.domain.yml:compose.hostmap.yml"
@@ -442,39 +553,62 @@ elif [ -n "$proxy_url" ]; then
   # proxy whose address is in that range pick the address Caddy uses. With the port
   # reachable from other machines, any of them could send its own X-Forwarded-For, so the
   # proxy's address must be given.
-  case "$http_bind" in
-    127.* | localhost | ::1) trusted_proxies=${trusted:-127.0.0.1/32 ::1/128} ;;
-    *)
-      [ -n "$trusted" ] || die "With --bind $http_bind, other machines can reach the port directly and send their own X-Forwarded-For. Pass --trusted-proxies <the proxy's address>/32 (and let only the proxy reach the port)."
-      trusted_proxies=$trusted
-      ;;
-  esac
+  # Behind another server's edge (--edge-network), nothing is published: requests come from the
+  # edge, on that network, which trusts only the proxy in front of it and appends its address.
+  # Caddy trusts the network's subnets (read when the server starts, below, since the network
+  # may not exist yet) and that proxy, so the client address is the client's through both hops,
+  # and every client doesn't look like the proxy to the sign-in rate limits.
+  if [ -n "$edge_network" ]; then
+    [ -n "$trusted" ] || die "With --edge-network, pass --trusted-proxies <the address of the proxy in front of the edge>/32, so the app sees each client's own address."
+    trusted_proxies=$trusted
+    compose_files="$compose_files:compose.edge.yml"
+  else
+    case "$http_bind" in
+      127.* | localhost | ::1) trusted_proxies=${trusted:-127.0.0.1/32 ::1/128} ;;
+      *)
+        [ -n "$trusted" ] || die "With --bind $http_bind, other machines can reach the port directly and send their own X-Forwarded-For. Pass --trusted-proxies <the proxy's address>/32 (and let only the proxy reach the port)."
+        trusted_proxies=$trusted
+        ;;
+    esac
+  fi
   # The backend fetches sign-in keys from the public address. If that's served on this
   # machine, compose.hostmap.yml points the backend at Docker's host address. A proxy that
   # already listens there (on all interfaces) needs nothing more. One that listens only where
   # people connect, such as Tailscale Serve on the tailnet, gets compose.hairpin.yml, which
-  # forwards from there. A proxy on another machine is reached the ordinary way.
-  proxy_ip=$( (getent ahostsv4 "$public_host" 2>/dev/null || true) | awk 'NR == 1 {print $1}')
-  if [ -z "$proxy_ip" ]; then
-    warn "Couldn't resolve $public_host to an IPv4 address here. If the proxy runs on this machine, start it (and Tailscale) and run this again, or sign-in won't work."
-  elif ip -o -4 addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -qx "$proxy_ip"; then
-    compose_files="$compose_files:compose.hostmap.yml"
-    # This install's own hairpin from an earlier run would answer the check, so it goes
-    # first; if it's still needed, it's started again below.
-    old_hairpin=$(docker ps -aq --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=hairpin)
-    for container in $old_hairpin; do docker rm -f "$container" >/dev/null; done
-    docker image inspect "$socat_image" >/dev/null 2>&1 || docker pull -q "$socat_image" >/dev/null
-    if ! docker run --rm --log-driver none --add-host "$public_host:host-gateway" --entrypoint socat "$socat_image" \
-      -u OPEN:/dev/null "TCP:$public_host:$proxy_port,connect-timeout=3" >/dev/null 2>&1; then
-      hairpin=1
-      compose_files="$compose_files:compose.hairpin.yml"
-      set_var HAIRPIN_BIND "$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')" \
-        HAIRPIN_PORT "$proxy_port" HAIRPIN_TARGET "$proxy_ip"
+  # forwards from there. A proxy on another machine is reached the ordinary way. With
+  # --proxy-address, the backend reaches the public name at that address instead
+  # (compose.proxyaddr.yml), whatever DNS says, so none of that is looked for.
+  proxy_ip=''
+  if [ -n "$proxy_address" ]; then
+    compose_files="$compose_files:compose.proxyaddr.yml"
+  elif [ "$prepare_only" = 1 ]; then
+    # Looking for a hairpin starts containers, so it waits for the run that starts the server.
+    :
+  else
+    proxy_ip=$( (getent ahostsv4 "$public_host" 2>/dev/null || true) | awk 'NR == 1 {print $1}')
+    if [ -z "$proxy_ip" ]; then
+      warn "Couldn't resolve $public_host to an IPv4 address here. If the proxy runs on this machine, start it (and Tailscale) and run this again, or sign-in won't work."
+    elif ip -o -4 addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -qx "$proxy_ip"; then
+      compose_files="$compose_files:compose.hostmap.yml"
+      # This install's own hairpin from an earlier run would answer the check, so it goes
+      # first; if it's still needed, it's started again below.
+      old_hairpin=$(docker ps -aq --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=hairpin)
+      for container in $old_hairpin; do docker rm -f "$container" >/dev/null; done
+      docker image inspect "$socat_image" >/dev/null 2>&1 || docker pull -q "$socat_image" >/dev/null
+      if ! docker run --rm --log-driver none --add-host "$public_host:host-gateway" --entrypoint socat "$socat_image" \
+        -u OPEN:/dev/null "TCP:$public_host:$proxy_port,connect-timeout=3" >/dev/null 2>&1; then
+        hairpin=1
+        compose_files="$compose_files:compose.hairpin.yml"
+        set_var HAIRPIN_BIND "$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')" \
+          HAIRPIN_PORT "$proxy_port" HAIRPIN_TARGET "$proxy_ip"
+      fi
     fi
   fi
   caddy_site=':80'
   caddy_global='auto_https off'
 else
+  [ -z "$edge_network" ] && [ -z "$proxy_address" ] ||
+    die "--edge-network and --proxy-address go with --public-url (the origin the proxy serves). Pass '' to drop them."
   http_bind=${bind:-0.0.0.0}
   if [ -z "$host" ]; then
     host=$( (command -v tailscale >/dev/null && tailscale ip -4 2>/dev/null | head -1) || true)
@@ -511,13 +645,14 @@ for network in "${network_list[@]}"; do bridge_hosts+=("$network-1=http://bridge
 # place on its first start (the backend migrates its database), which the older images can't
 # read, so going back afterwards needs a backup from before: such an upgrade runs only with a
 # backup made at the version installed now (the updater makes one before every update), or
-# when asked to with --without-backup.
+# when asked to with --without-backup. --prepare-only leaves these to the run that starts it,
+# which reads the volume and containers (Docker).
 image_of() { sed -n "s|^ *image: \($1[^ ]*\)\$|\1|p" "$here/compose/compose.yml" | head -1; }
 postgres_image=$(image_of postgres:)
 backend_image=$(image_of ghcr.io/convex/convex-backend:)
 postgres_major=${postgres_image#postgres:}
 postgres_major=${postgres_major%%[.-]*}
-if [ "$existing_install" = 1 ] && docker volume inspect "${project}_postgres" >/dev/null 2>&1; then
+if [ "$prepare_only" = 0 ] && [ "$existing_install" = 1 ] && docker volume inspect "${project}_postgres" >/dev/null 2>&1; then
   data_major=$(docker run --rm --log-driver none -v "${project}_postgres:/v:ro" --entrypoint cat "$socat_image" /v/PG_VERSION 2>/dev/null || true)
   if [[ "$data_major" =~ ^[0-9]+$ ]] && [ "$data_major" != "$postgres_major" ]; then
     die "This version runs Postgres $postgres_major, and this install's database is from Postgres $data_major, which it can't open: the bundle doesn't upgrade Postgres in place. Check out the version you had and run this again, or restore a backup made with Postgres $postgres_major."
@@ -532,6 +667,13 @@ if [ "$existing_install" = 1 ] && docker volume inspect "${project}_postgres" >/
   done
   installed_version=$(get TRIODITIS_VERSION)
   last_backup_version=$(sed -n 's/^version=\([0-9a-f]*\)$/\1/p' "$here/.last-backup" 2>/dev/null || true)
+  # Under an update, deploy/.env may already name the new version (an earlier attempt wrote it
+  # before it started the databases); the update's checked backup (above) is the installed
+  # version's. Only this comparison changes: the Postgres major-version refusal above stands.
+  if [ -n "$update_backup" ]; then
+    installed_version=$update_from
+    last_backup_version=$update_from
+  fi
   # Right after a restore (deploy/trioditis restore, which checked the backup is from this
   # version), the data is that backup's, made with this version's images, whatever the
   # containers left from before run: going back to it is what's happening.
@@ -567,7 +709,10 @@ set_var \
   TRIODITIS_NETWORKS "$bridged" \
   BRIDGE_HOSTS "$(IFS=,; echo "${bridge_hosts[*]}")" \
   TELEGRAM_API_ID "$telegram_api_id" \
-  TELEGRAM_API_HASH "$telegram_api_hash"
+  TELEGRAM_API_HASH "$telegram_api_hash" \
+  INSTALL_EDGE_NETWORK "$edge_network" \
+  INSTALL_PROXY_ADDRESS "$proxy_address" \
+  INSTALL_FRAME_ANCESTORS "$frame_ancestors"
 # The fake network's test endpoint's setting, from a version that had one.
 ! has INSTALL_E2E || drop_var INSTALL_E2E
 
@@ -630,20 +775,14 @@ compose() {
   (cd "$here/compose" && env "${scrub[@]}" docker compose --env-file "$env_file" -p "$project" "$@")
 }
 
-# --- Images -------------------------------------------------------------------------------
-
-say "Building the images from this checkout (the first build takes a few minutes)"
-# Signal's library is only built when Signal is bridged (build-images.sh).
-build_options=()
-[[ " ${network_list[*]} " != *" signal "* ]] || build_options+=(--with-signal)
-"$here/install/build-images.sh" --project "$project" --tag local --version "$version" \
-  --debian-snapshot "$(get DEBIAN_SNAPSHOT)" "${build_options[@]}"
+# --- Key pairs and runtime files ---------------------------------------------------------
 
 # Only the pairs chosen above are generated, so a kept pair (which clients may already have
-# sealed to) never changes. The container logs nothing: its output is private keys.
+# sealed to) never changes. deploy/scripts/gen-keys.sh makes them with OpenSSL, the same way
+# with or without --prepare-only, and nothing it prints is logged: its output is private keys.
 if [ "${#new_pairs[@]}" -gt 0 ]; then
   say "Generating the server's key pairs"
-  keys=$(docker run --rm --log-driver none --entrypoint node "$project/node:local" deploy/scripts/gen-keys.ts)
+  keys=$(sh "$here/scripts/gen-keys.sh" "${new_pairs[@]}") || die "Couldn't generate the server's key pairs (above)."
   for pair in "${new_pairs[@]}"; do
     public_key=$(printf '%s\n' "$keys" | grep "^${pair}_PUBLIC_KEY=" | cut -d= -f2-)
     private_key=$(printf '%s\n' "$keys" | grep "^${pair}_PRIVATE_KEY=" | cut -d= -f2-)
@@ -662,6 +801,133 @@ write_file "$here/runtime/config.json" \
   "{ \"convexUrl\": \"$public_url/convex\", \"convexSiteUrl\": \"$public_url\", \"environment\": \"selfhosted\" }" 644
 # The commit the functions are deployed from (deploy-functions.sh reads it).
 write_file "$here/runtime/version" "$version" 644
+
+if [ "$prepare_only" = 1 ]; then
+  say "Prepared project $project in deploy/.env, with nothing started and no Docker call. Run deploy/install/install.sh again without --prepare-only to start it."
+  exit 0
+fi
+
+# --- Before anything starts ---------------------------------------------------------------
+
+# The bridge hold (deploy/.bridge-hold, written by deploy/trioditis hold, update --to and the
+# rest): while it's there, no bridge host's container may exist. An activation cut off after it
+# wrote the hold is finished here, and any bridge container found is removed; then nothing
+# below creates, starts or waits for one, and deploy/trioditis start-bridges starts them.
+held=0
+if [ -n "$(hold_state)" ]; then
+  held=1
+  hold_complete || die "Couldn't remove the bridge hosts' containers, which the bridge hold (deploy/.bridge-hold) keeps from existing. Nothing else was started; run this again."
+  say "The bridges are held (deploy/.bridge-hold): their hosts stay stopped until deploy/trioditis start-bridges."
+fi
+
+# Behind another server's edge: its network's subnets are where the edge's requests come from,
+# read now (the network is that server's, and may be made after --prepare-only ran) and on
+# every run, since it can be made again with another subnet.
+if [ -n "$edge_network" ]; then
+  edge_subnets=$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$edge_network" 2>/dev/null) ||
+    die "The edge network $edge_network doesn't exist. The server whose edge this sits behind makes it: check the name, or set that server up first."
+  # shellcheck disable=SC2086 # the subnets, one per word, onto one line
+  edge_subnets=$(echo $edge_subnets)
+  [ -n "$edge_subnets" ] || die "The edge network $edge_network has no subnet to trust."
+  set_var CADDY_TRUSTED_PROXIES "$edge_subnets $trusted_proxies"
+fi
+
+# Behind a proxy on the loopback with the default trust, the network's gateway (where the
+# proxy arrives from, through Docker) is trusted too, read once the network exists: once the
+# server has started, below, and for --if-changed here too, if it already does, so the settings
+# compared are the ones a full run would end with.
+loopback_trust=0
+if [ "$mode" = local ] && [ -n "$proxy_url" ] && [ -z "$trusted" ] && [ -z "$edge_network" ]; then
+  case "$http_bind" in 127.* | localhost | ::1) loopback_trust=1 ;; esac
+fi
+trust_loopback_gateway() {
+  local gateways ranges gateway
+  gateways=$(docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' "${project}_default")
+  ranges="127.0.0.1/32 ::1/128"
+  for gateway in $gateways; do
+    case "$gateway" in *:*) ranges="$ranges $gateway/128" ;; *) ranges="$ranges $gateway/32" ;; esac
+  done
+  [ -n "$gateways" ] || die "Couldn't read the server network's gateway, which Caddy must trust behind the proxy."
+  set_var CADDY_TRUSTED_PROXIES "$ranges"
+}
+if [ "$loopback_trust" = 1 ] && [ "$if_changed" = 1 ] && docker network inspect "${project}_default" >/dev/null 2>&1; then
+  trust_loopback_gateway
+fi
+
+# What this run would install: the commit (only a clean checkout counts as it), and every
+# setting and secret, in any order. Recorded in deploy/.installed once a run succeeds, for
+# --if-changed. Empty when it can't be told.
+install_digest() {
+  local text=$1
+  [ "$version" != unknown ] || return 0
+  [ -z "$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null || echo dirty)" ] || return 0
+  { printf 'version=%s\nheld=%s\n' "$version" "$held"; printf '%s\n' "$text" | sed '/^$/d' | LC_ALL=C sort; } |
+    sha256sum | cut -d' ' -f1
+}
+# Whether every service that should run is running (and healthy, where it has a check), and the
+# functions job finished: held bridges don't count, as nothing starts them.
+running_as_installed() {
+  local service container state
+  for service in $(compose config --services); do
+    case "$service" in bridge-*) [ "$held" = 0 ] || continue ;; esac
+    container=$(compose ps -aq "$service" 2>/dev/null | head -1)
+    [ -n "$container" ] || return 1
+    state=$(docker inspect -f '{{.State.Status}}/{{.State.ExitCode}}/{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container" 2>/dev/null) || return 1
+    if [ "$service" = functions ]; then
+      case "$state" in exited/0/*) ;; *) return 1 ;; esac
+    else
+      case "$state" in running/*/healthy | running/*/none) ;; *) return 1 ;; esac
+    fi
+  done
+}
+installed_file="$here/.installed"
+digest_now=$(install_digest "$env_text")
+if [ "$if_changed" = 1 ] && [ -z "$images_from" ] && [ -z "$update_backup" ] && [ "$new_server_keys" = 0 ] &&
+  [ ! -e "$here/.restore-settle" ] && [ -n "$digest_now" ] &&
+  [ "$(marker_value "$installed_file" digest)" = "$digest_now" ] && running_as_installed; then
+  say "Nothing changed: this commit, with these settings, is what's installed, and it's running."
+  exit 0
+fi
+# From here the server changes, so the record of what's installed goes until this run succeeds.
+rm -f "$installed_file"
+
+# --- Images -------------------------------------------------------------------------------
+
+# Built here from this checkout, or, with --images-from, the images built earlier under that tag
+# (by build-images.sh, while the server was running), each checked against the IDs the caller
+# recorded, then tagged :local, which compose.yml runs. Every one is checked before any is
+# tagged, so a refusal changes nothing.
+image_names=(node bridge-host login-browser web)
+if [ -n "$images_from" ]; then
+  say "Using the images built under the tag $images_from, without building"
+  [ -z "$image_ids" ] || [ -r "$image_ids" ] || die "Can't read --image-ids' file, $image_ids."
+  declare -A promoted=()
+  for name in "${image_names[@]}"; do
+    id=$(docker image inspect -f '{{.Id}}' "$project/$name:$images_from" 2>/dev/null) ||
+      die "There's no image $project/$name:$images_from, so nothing was changed. Build the images under that tag again."
+    if [ -n "$image_ids" ]; then
+      want=$(sed -n "s/^$name=//p" "$image_ids" | head -1)
+      [ -n "$want" ] && [ "$id" = "$want" ] ||
+        die "$project/$name:$images_from isn't the image $image_ids records (${want:-none}), so nothing was changed."
+    fi
+    promoted[$name]=$id
+  done
+  for name in "${image_names[@]}"; do
+    docker tag "$project/$name:$images_from" "$project/$name:local" ||
+      die "Couldn't tag $project/$name:$images_from as :local."
+    [ "$(docker image inspect -f '{{.Id}}' "$project/$name:local" 2>/dev/null)" = "${promoted[$name]}" ] ||
+      die "$project/$name:local isn't the image it was just tagged from."
+  done
+else
+  say "Building the images from this checkout (the first build takes a few minutes)"
+  # Signal's library is only built when Signal is bridged, and the test fixture's network only
+  # when it is (build-images.sh).
+  build_options=()
+  [[ " ${network_list[*]} " != *" signal "* ]] || build_options+=(--with-signal)
+  [[ " ${network_list[*]} " != *" fixture "* ]] || build_options+=(--with-fixture)
+  "$here/install/build-images.sh" --project "$project" --tag local --version "$version" \
+    --debian-snapshot "$(get DEBIAN_SNAPSHOT)" "${build_options[@]}"
+fi
 
 # Only Caddy is published, in every mode: the Convex backend (3210, 3211) and everything
 # else stay on the internal network, since the backend trusts the client address Caddy
@@ -751,19 +1017,7 @@ fi
 
 # Behind a proxy on the loopback with the default trust, the network's gateway (where the
 # proxy arrives from, through Docker) is trusted too, read now that the network exists.
-if [ "$mode" = local ] && [ -n "$proxy_url" ] && [ -z "$trusted" ]; then
-  case "$http_bind" in
-    127.* | localhost | ::1)
-      gateways=$(docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' "${project}_default")
-      ranges="127.0.0.1/32 ::1/128"
-      for gateway in $gateways; do
-        case "$gateway" in *:*) ranges="$ranges $gateway/128" ;; *) ranges="$ranges $gateway/32" ;; esac
-      done
-      [ -n "$gateways" ] || die "Couldn't read the server network's gateway, which Caddy must trust behind the proxy."
-      set_var CADDY_TRUSTED_PROXIES "$ranges"
-      ;;
-  esac
-fi
+[ "$loopback_trust" = 0 ] || trust_loopback_gateway
 
 # After a restore (deploy/trioditis restore), before anything that sends starts: the restored
 # backup is a moment in the past, so every send it holds as still on its way may have gone out
@@ -815,6 +1069,8 @@ say "Starting the server"
 # the sidecars, then, once the gateway is healthy, the bridge hosts that wait for it.
 mapfile -t late_services < <(compose config --services | grep -vxE 'postgres|backend|functions|bridge-.*')
 mapfile -t bridge_services < <(compose config --services | grep -xE 'bridge-.*' || true)
+# Held, none is started; deploy/trioditis start-bridges starts them once the hold is lifted.
+[ "$held" = 0 ] || bridge_services=()
 if [ "${#late_services[@]}" -gt 0 ] && ! compose up -d --no-deps "${late_services[@]}"; then
   die "Starting the server failed (above). Fix the cause and run this again."
 fi
@@ -840,7 +1096,7 @@ if [ -e "$here/.restore-settle" ]; then
   rm -f "$here/.restore-settle"
 fi
 ready_services=(gateway caddy)
-for network in "${network_list[@]}"; do ready_services+=("bridge-$network"); done
+for service in "${bridge_services[@]}"; do ready_services+=("$service"); done
 [ "$hairpin" = 0 ] || ready_services+=(hairpin)
 [ "$loopback" = 0 ] || ready_services+=(loopback)
 for service in "${ready_services[@]}"; do
@@ -890,6 +1146,11 @@ else
 fi
 
 # --- Done ---------------------------------------------------------------------------------
+
+# What's installed and running now, for a later run with --if-changed.
+digest_done=$(install_digest "$env_text")
+[ -z "$digest_done" ] || marker_write "$installed_file" "digest=$digest_done" ||
+  warn "Couldn't record what's installed in deploy/.installed; the next run with --if-changed runs in full."
 
 # Whether the admin account exists, asked through the backend with the admin key (which
 # stays in the functions container's environment). Prints yes, no, or unknown.

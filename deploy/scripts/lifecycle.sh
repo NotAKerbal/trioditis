@@ -1,0 +1,112 @@
+# shellcheck shell=sh
+# The bridge hold and the update marker, sourced by deploy/install/install.sh,
+# deploy/install/update.sh and deploy/trioditis. Set `here` (the deploy directory) and `project`
+# (the Compose project) before calling these. See docs/deploy.md, Holding the bridges.
+#
+# The bridge hold, deploy/.bridge-hold, keeps every bridge host's container from existing: a
+# bridge host that runs can take in messages from its network at once, which a restore, an
+# update or a move to another server would then lose or see twice. While the hold is there,
+# nothing in the bundle creates or starts a bridge-* service; only `deploy/trioditis
+# start-bridges` lifts it. It's written in a crash-safe order (hold_activate), and records
+# `state=activating` until every bridge container is gone, then `state=active`.
+#
+# The update marker, deploy/.update, is `deploy/trioditis update --to`'s: from, to, held-before,
+# backup and phase. While it's there, nothing starts the server but the update itself (and a
+# restore).
+
+# marker_value FILE KEY: KEY's value in FILE, a `key=value` file these write.
+marker_value() {
+  sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1
+}
+
+# marker_write FILE TEXT: writes TEXT as FILE through a temp file beside it, flushed to disk
+# before the rename, and the directory flushed after it, so a crash leaves the old file or the
+# new one, never a half one, and the new one survives a power cut once this returns.
+marker_write() {
+  marker_tmp=$(mktemp "$1.XXXXXX") || return 1
+  if ! { printf '%s\n' "$2" >"$marker_tmp" && sync "$marker_tmp" && mv -f "$marker_tmp" "$1"; }; then
+    rm -f "$marker_tmp"
+    return 1
+  fi
+  sync "$(dirname "$1")" 2>/dev/null || true
+}
+
+# marker_remove FILE: removes FILE, and flushes the directory so the removal lasts too.
+marker_remove() {
+  rm -f "$1" || return 1
+  sync "$(dirname "$1")" 2>/dev/null || true
+}
+
+hold_file() { printf '%s/.bridge-hold' "$here"; }
+
+# hold_state: the hold's state (`activating` or `active`), or nothing when there's no hold. A
+# hold file in any other form counts as `activating`, so it's finished rather than ignored.
+hold_state() {
+  [ -e "$(hold_file)" ] || return 0
+  case "$(marker_value "$(hold_file)" state)" in
+    active) echo active ;;
+    *) echo activating ;;
+  esac
+}
+
+# hold_bridge_containers: the IDs of every container of the project that runs a bridge host, in
+# any state, by the service label Compose gives it.
+hold_bridge_containers() {
+  docker ps -a --filter "label=com.docker.compose.project=$project" --format '{{.ID}} {{.Label "com.docker.compose.service"}}' |
+    awk '$2 ~ /^bridge-/ { print $1 }'
+}
+
+# hold_remove_containers: stops and removes every bridge container, after taking away its
+# restart policy so nothing (a reboot, Docker restarting) brings one back meanwhile. Checked
+# with Docker afterwards, not taken on trust.
+hold_remove_containers() {
+  hold_ids=$(hold_bridge_containers) || return 1
+  [ -z "$hold_ids" ] || {
+    # shellcheck disable=SC2086 # one ID per word
+    docker update --restart=no $hold_ids >/dev/null 2>&1 || true
+    # shellcheck disable=SC2086
+    docker rm -f $hold_ids >/dev/null || return 1
+  }
+  hold_ids=$(hold_bridge_containers) || return 1
+  [ -z "$hold_ids" ]
+}
+
+# hold_activate: holds the bridges, in the order that's safe whenever it's cut off: (1) every
+# bridge container's restart policy off, so none comes back at boot; (2) the hold written as
+# `activating` (flushed), so whatever takes the lock next finishes the job; (3) every bridge
+# container stopped and removed; (4) the hold `active`. A hold already active is kept as it is.
+hold_activate() {
+  [ "$(hold_state)" != active ] || { hold_remove_containers; return; }
+  hold_ids=$(hold_bridge_containers) || return 1
+  # shellcheck disable=SC2086 # one ID per word
+  [ -z "$hold_ids" ] || docker update --restart=no $hold_ids >/dev/null || return 1
+  marker_write "$(hold_file)" "state=activating
+since=$(date +%s)" || return 1
+  hold_complete
+}
+
+# hold_complete: finishes an activation that was cut off after step (2): steps (3) and (4).
+# Does nothing without a hold, and only checks there's no bridge container with an active one.
+hold_complete() {
+  case "$(hold_state)" in
+    '') return 0 ;;
+    active) [ -z "$(hold_bridge_containers)" ] || hold_remove_containers ;;
+    *)
+      hold_remove_containers || return 1
+      hold_since=$(marker_value "$(hold_file)" since)
+      marker_write "$(hold_file)" "state=active
+since=${hold_since:-$(date +%s)}"
+      ;;
+  esac
+}
+
+# hold_check: whether the hold is active and the project has no bridge container in any
+# state. Prints which, if not.
+hold_check() {
+  hold_now=$(hold_state)
+  [ "$hold_now" = active ] || { echo "The bridge hold isn't active (${hold_now:-no hold})."; return 1; }
+  hold_ids=$(hold_bridge_containers) || { echo "Couldn't list the project's containers."; return 1; }
+  [ -z "$hold_ids" ] || { echo "The hold is active, but $(echo "$hold_ids" | wc -l | tr -d ' ') bridge container(s) exist."; return 1; }
+}
+
+update_file() { printf '%s/.update' "$here"; }

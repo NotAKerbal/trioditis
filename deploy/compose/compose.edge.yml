@@ -1,0 +1,17 @@
+# Behind another server's edge (install.sh --edge-network <name>): Caddy publishes no port, and
+# joins that server's network, which the server made, under the name its edge sends to,
+# messages-web. Only that edge publishes anything (the network is that server's and private to
+# its edge and this). Caddy trusts the network's subnets and the proxy in front of the edge
+# (CADDY_TRUSTED_PROXIES, from install.sh), so it sees each client's own address.
+services:
+  caddy:
+    ports: !reset []
+    networks:
+      default:
+      edge:
+        aliases: [messages-web]
+
+networks:
+  edge:
+    name: ${INSTALL_EDGE_NETWORK:?}
+    external: true

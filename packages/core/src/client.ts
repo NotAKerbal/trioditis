@@ -39,6 +39,8 @@ export interface NetworkInfo {
    * the network can't delete.
    */
   delete: { forEveryone: boolean | 'depends'; maxAgeMs: number | null } | null
+  /** A network only test installs bridge: listed for admins only where it's bridged. */
+  testOnly?: true
 }
 
 const MINUTE = 60 * 1000
@@ -260,6 +262,18 @@ export const NETWORK_INFO: Record<Network, NetworkInfo> = {
     reactions: false,
     edit: null,
     delete: null,
+  },
+  fixture: {
+    network: 'fixture',
+    name: 'Test fixture',
+    maturity: 'experimental',
+    // The bridge host's test connector: any username signs in.
+    flows: [{ id: 'username', kind: 'form', name: 'Username' }],
+    termsRisk: false,
+    reactions: true,
+    edit: { maxAgeMs: null },
+    delete: null,
+    testOnly: true,
   },
 }
 
