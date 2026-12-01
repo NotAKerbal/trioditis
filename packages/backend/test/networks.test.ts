@@ -38,6 +38,29 @@ describe('installing networks', () => {
     await expect(member.query(api.networks.catalog, {})).rejects.toThrow(/admin/)
   })
 
+  it('lists the test fixture only on a test install that bridges it, where people can connect it', async () => {
+    const t = setup()
+    const admin = await signIn(t, 'admin_a', 'admin')
+    const member = await signIn(t, 'member_a')
+    expect((await admin.query(api.networks.catalog, {})).map((row) => row.network)).not.toContain('fixture')
+    const before = process.env.TRIODITIS_NETWORKS
+    process.env.TRIODITIS_NETWORKS = 'whatsapp,fixture'
+    try {
+      expect((await admin.query(api.networks.catalog, {})).find((row) => row.network === 'fixture')).toMatchObject({
+        bridged: true,
+        installed: false,
+      })
+      await admin.mutation(api.networks.install, { network: 'fixture' })
+      // What people are offered is the network's description, without the catalog's own flag.
+      const offered = await member.query(api.networks.list, {})
+      expect(offered.map((n) => n.network)).toEqual(['fixture'])
+      expect(offered[0]).not.toHaveProperty('testOnly')
+      expect(await member.mutation(api.logins.start, { network: 'fixture', flowId: 'username' })).toBeTruthy()
+    } finally {
+      process.env.TRIODITIS_NETWORKS = before
+    }
+  })
+
   it('installs only for admins, and only a network the server runs a bridge host for', async () => {
     const t = setup()
     const admin = await signIn(t, 'admin_a', 'admin')

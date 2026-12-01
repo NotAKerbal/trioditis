@@ -48,7 +48,10 @@ export const list = query({
   handler: async (ctx) => {
     await requireMember(ctx)
     const offered = await offeredNetworks(ctx)
-    return Object.values(NETWORK_INFO).filter((info) => offered.has(info.network))
+    // `testOnly` is the catalog's to read, not part of what a client is told.
+    return Object.values(NETWORK_INFO)
+      .filter((info) => offered.has(info.network))
+      .map(({ testOnly: _testOnly, ...info }) => info)
   },
 })
 
