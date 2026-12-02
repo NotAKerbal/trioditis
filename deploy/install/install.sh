@@ -652,6 +652,11 @@ postgres_image=$(image_of postgres:)
 backend_image=$(image_of ghcr.io/convex/convex-backend:)
 postgres_major=${postgres_image#postgres:}
 postgres_major=${postgres_major%%[.-]*}
+# An install that keeps its volumes its own (INSTALL_OWN_VOLUMES=1, below) reads none of them,
+# not even Postgres's version, until every one already there is this project's by its labels.
+if [ "$prepare_only" = 0 ] && [ "$(get INSTALL_OWN_VOLUMES)" = 1 ]; then
+  owned=$(claim_volumes check) || die "$owned So nothing was started; the volume is left as it is."
+fi
 if [ "$prepare_only" = 0 ] && [ "$existing_install" = 1 ] && docker volume inspect "${project}_postgres" >/dev/null 2>&1; then
   data_major=$(docker run --rm --log-driver none -v "${project}_postgres:/v:ro" --entrypoint cat "$socat_image" /v/PG_VERSION 2>/dev/null || true)
   if [[ "$data_major" =~ ^[0-9]+$ ]] && [ "$data_major" != "$postgres_major" ]; then

@@ -225,7 +225,7 @@ touch "$root/install-fails"
 run restore --yes "$b1"
 rm -f "$root/install-fails"
 [ "$status" != 0 ] && [ "$(contents)" = "$as_backed_up" ] && [ -e "$root/deploy/.restore-settle" ] &&
-  grep -q "settles the restored sends before it starts" "$root/out" &&
+  grep -q "which settles them before it starts" "$root/out" &&
   check ok "a failing installer fails the restore, leaving the marker for the next run" ||
   { check fail "a failing installer fails the restore, leaving the marker for the next run"; cat "$root/out" >&2; }
 # Until it's settled, nothing that could start the gateway runs, and Compose would hand the

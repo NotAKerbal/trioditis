@@ -193,6 +193,27 @@ if [ -n "$recovery" ]; then
 else
   check fail "its recovery backup, made first, opens with its own key (none found)"
 fi
+# B keeps its volumes its own (INSTALL_OWN_VOLUMES=1). A backup of B's own from before it did (the
+# setting taken out for it): restoring it is refused while a volume of the bundle under B's name
+# is another project's, even one the backup doesn't hold, and that volume is untouched; once it's
+# gone, the restore goes ahead and B still keeps its volumes its own.
+sed -i '/^INSTALL_OWN_VOLUMES=/d' "$second/c/deploy/.env"
+run second_trioditis backup "$backups"
+b5=$(sed -n 's/^Backed up project [^ ]* to \(.*\) (archive\.enc.*/\1/p' "$root/out")
+echo INSTALL_OWN_VOLUMES=1 >>"$second/c/deploy/.env"
+docker volume create --label com.docker.compose.project=intruder --label com.docker.compose.volume=bridge-telegram "${other}_bridge-telegram" >/dev/null
+docker run --rm --log-driver none -v "${other}_bridge-telegram:/v" --entrypoint sh "$tool" -c 'echo theirs >/v/x'
+run second_trioditis restore --yes --recovery-dir "$backups" "$b5"
+[ -n "$b5" ] && [ "$status" != 0 ] && grep -q "${other}_bridge-telegram" "$root/out" &&
+  [ "$(docker run --rm --log-driver none -v "${other}_bridge-telegram:/v:ro" --entrypoint cat "$tool" /v/x)" = theirs ] &&
+  check ok "on an install that keeps its volumes its own, a backup of its own without the setting is refused over another project's volume, untouched" ||
+  check fail "on an install that keeps its volumes its own, a backup of its own without the setting is refused over another project's volume ($(tail -2 "$root/out"))"
+docker volume rm -f "${other}_bridge-telegram" >/dev/null
+rm -f "$second/c/installs" "$second/c/deploy/.bridge-hold"
+run second_trioditis restore --yes --recovery-dir "$backups" "$b5"
+[ "$status" = 0 ] && grep -qx INSTALL_OWN_VOLUMES=1 "$second/c/deploy/.env" &&
+  check ok "once it's gone, that backup restores, and the install still keeps its volumes its own" ||
+  { check fail "once it's gone, that backup restores, and the install still keeps its volumes its own"; tail -5 "$root/out" >&2; }
 # A third host: the restore's installer is cut off after it started Postgres. The same command run
 # again only runs the installer (the data and settings are the backup's already), rather than
 # refusing its own container.
@@ -238,5 +259,25 @@ claim >/dev/null && [ "$(docker volume inspect -f '{{index .Labels "com.docker.c
   check fail "and makes every volume of the bundle that isn't there, with this project's labels"
 claim >/dev/null && check ok "and passes once they're all its own" || check fail "and passes once they're all its own"
 docker volume ls -q --filter "label=com.docker.compose.project=$claim_project" | xargs -r docker volume rm -f >/dev/null
+# The installer itself, for such an install, with another project's Postgres volume under its
+# name (holding another Postgres version's data): it stops on whose the volume is, before it
+# reads anything from it (the version it was made with included).
+inst=$(mktemp -d)
+mkdir -p "$inst/deploy"
+cp -r "$repo/deploy/compose" "$repo/deploy/scripts" "$repo/deploy/install" "$inst/deploy/"
+cp "$repo/deploy/trioditis" "$inst/deploy/trioditis"
+inst_project="${project}w"
+sed "s/^COMPOSE_PROJECT_NAME=.*/COMPOSE_PROJECT_NAME=$inst_project/" "$env_file" | grep -v '^INSTALL_OWN_VOLUMES=' >"$inst/deploy/.env"
+echo INSTALL_OWN_VOLUMES=1 >>"$inst/deploy/.env"
+chmod 600 "$inst/deploy/.env"
+docker volume create --label com.docker.compose.project=intruder --label com.docker.compose.volume=postgres "${inst_project}_postgres" >/dev/null
+docker run --rm --log-driver none -v "${inst_project}_postgres:/v" --entrypoint sh "$tool" -c 'echo 9 >/v/PG_VERSION'
+run "$inst/deploy/install/install.sh" --no-setup-link --no-updater
+[ "$status" != 0 ] && grep -q "isn't project $inst_project's postgres volume" "$root/out" && ! grep -q "Postgres 9" "$root/out" &&
+  [ "$(docker volume ls -q --filter "label=com.docker.compose.project=$inst_project")" = "" ] &&
+  check ok "the installer of such an install stops on another project's Postgres volume before reading it, making nothing" ||
+  check fail "the installer of such an install stops on another project's Postgres volume before reading it ($(tail -2 "$root/out"))"
+docker volume rm -f "${inst_project}_postgres" >/dev/null
+rm -rf "$inst"
 cleanup_second
 finish

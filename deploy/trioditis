@@ -914,6 +914,16 @@ since=$(date +%s)" || refuse "Couldn't write deploy/.bridge-hold."
     printf '%s\n' "$manifest_text" | head -1 | grep -qxE 'trioditis-backup [12]' || refuse "The backup's archive has no manifest backup wrote."
     volumes=$(printf '%s\n' "$manifest_text" | sed -n 's/^volume \([^ ]*\) [0-9]* [0-9]*$/\1/p')
     [ -n "$volumes" ] || refuse "The backup's manifest lists no volumes."
+    # Every volume of the bundle under this project's name must be this project's by its labels
+    # (and the installer keeps it so after, INSTALL_OWN_VOLUMES) when the restore is onto a
+    # checkout with no install, into another project, or of or onto an install that already
+    # keeps them so: Compose mounts a volume of another project's under the same name with only a
+    # warning, and this restore empties every volume it loads.
+    own_volumes=0
+    if [ "$fresh" = 1 ] || [ "$backup_project" != "$project" ] || [ "$(value_in INSTALL_OWN_VOLUMES "$backup_env")" = 1 ] ||
+      [ "$(value_in INSTALL_OWN_VOLUMES "$env_text")" = 1 ]; then
+      own_volumes=1
+    fi
     # The volumes this bundle defines (compose.yml's top-level volumes).
     bundle_volumes=$(sed -n '/^volumes:/,$p' "$here/compose/compose.yml" | sed -n 's/^  \([A-Za-z0-9][A-Za-z0-9_.-]*\):.*/\1/p')
     for volume in $volumes; do
@@ -924,13 +934,16 @@ since=$(date +%s)" || refuse "Couldn't write deploy/.bridge-hold."
       target_volume="${project}_${volume#"${backup_project}_"}"
       [ "$fresh" = 0 ] || ! printf '%s\n' "$docker_volumes" | grep -qxF "$target_volume" || resumed_volume "$target_volume" ||
         refuse "A volume named $target_volume is already on this Docker. Restore from the checkout it belongs to, or remove it first."
-      # Into another project, each volume must be one of this bundle's (compose.yml's volumes), and
-      # one already there must be this project's of that kind by its labels: a name made by joining
-      # the project and the kind could otherwise be another project's volume (messages_archive_postgres
-      # is project messages_archive's postgres).
+      # Into another project, each volume must be one of this bundle's (compose.yml's volumes); and
+      # whenever the volumes are kept this project's (own_volumes), one already there must be this
+      # project's of that kind by its labels: a name made by joining the project and the kind could
+      # otherwise be another project's volume (messages_archive_postgres is project
+      # messages_archive's postgres).
       if [ "$backup_project" != "$project" ]; then
         printf '%s\n' "$bundle_volumes" | grep -qxF "${volume#"${backup_project}_"}" ||
           refuse "The backup holds volume $volume, which isn't one of this bundle's, so it isn't restored into another project."
+      fi
+      if [ "$own_volumes" = 1 ]; then
         if docker volume inspect "$target_volume" >/dev/null 2>&1; then
           [ "$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}/{{index .Labels "com.docker.compose.volume"}}' "$target_volume")" = \
             "$project/${volume#"${backup_project}_"}" ] ||
@@ -938,7 +951,7 @@ since=$(date +%s)" || refuse "Couldn't write deploy/.bridge-hold."
         fi
       fi
     done
-    if [ "$fresh" = 1 ] || [ "$backup_project" != "$project" ]; then
+    if [ "$own_volumes" = 1 ]; then
       foreign=$(foreign_volumes)
       [ -z "$foreign" ] || refuse "Volumes of project $project's names on this Docker aren't its own (by their labels), so nothing was restored: $foreign"
     fi
@@ -1069,7 +1082,7 @@ since=$(date +%s)" || refuse "Couldn't write deploy/.bridge-hold."
           echo "The volume $volume on this Docker isn't one this restore made; it's left as it is." >&2
           return 1
         fi
-        if [ "$4" != "$project" ] &&
+        if [ "$own_volumes" = 1 ] &&
           [ "$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}/{{index .Labels "com.docker.compose.volume"}}' "$volume")" != \
             "$project/${volume#"${project}_"}" ]; then
           echo "The volume $volume on this Docker isn't project $project's; it's left as it is." >&2
@@ -1123,10 +1136,9 @@ since=$(date +%s)" || refuse "Couldn't write deploy/.bridge-hold."
     # RESTORE_PENDING stays set, for the installer to clear once it has settled the sends.
     # The project is this one's: the backup's own, or the one --project names.
     new_text=$(printf '%s\n' "$backup_env" | grep -vE "^($private_keys|RESTORE_PENDING|RESTORE_ID|COMPOSE_PROJECT_NAME|INSTALL_OWN_VOLUMES)=" || true)
-    # Onto a checkout with no install, or into another project, the installer keeps every volume
-    # of the bundle this project's (install.sh, INSTALL_OWN_VOLUMES), on every run after, the
-    # recovery's included.
-    if [ "$fresh" = 1 ] || [ "$backup_project" != "$project" ] || [ "$(value_in INSTALL_OWN_VOLUMES "$backup_env")" = 1 ]; then
+    # The installer keeps every volume of the bundle this project's (install.sh,
+    # INSTALL_OWN_VOLUMES) on every run after, the recovery's included, whenever this restore did.
+    if [ "$own_volumes" = 1 ]; then
       new_text="$new_text
 INSTALL_OWN_VOLUMES=1"
     fi
