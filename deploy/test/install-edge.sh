@@ -145,7 +145,7 @@ sleep 1
 # shellcheck disable=SC2086
 STUB_FAIL=1 install --prepare-only --no-runtime $(echo "$edge_options" | sed 's|https://chat.example.com|https://moved.example.com|') &&
   [ ! -s "$log" ] && [ "$(value PUBLIC_URL)" = https://moved.example.com ] && diff -r "$work/runtime.before" "$work/checkout/deploy/runtime" >/dev/null &&
-  [ -z "$(find "$work/checkout/deploy/runtime" -newer "$work/before-prepare")" ] &&
+  newer=$(find "$work/checkout/deploy/runtime" -newer "$work/before-prepare") && [ -z "$newer" ] &&
   check ok "--prepare-only --no-runtime saves another address, leaving deploy/runtime as it was, with no Docker call" ||
   check fail "--prepare-only --no-runtime leaves deploy/runtime as it was ($(tail -1 "$work/out"); $(cat "$log"))"
 rm -rf "$work/runtime.before" "$work/before-prepare"
