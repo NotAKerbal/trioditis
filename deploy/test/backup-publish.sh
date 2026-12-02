@@ -388,43 +388,44 @@ else
 fi
 
 
-# Into a directory it makes, nested, with spaces in its names: the backup's files, then the
-# filesystem they're on (sync -f, which reaches every directory involved without opening one),
-# are flushed before deploy/.last-backup names it. A stub sync, first on PATH, records its calls,
-# fails to open any directory under the backups (as on a disk whose directories can't be read),
-# and fails sync -f when asked to.
+# A backup run by hand goes as it always has: it makes no flush of its own, and paths with a
+# newline in them are taken as before. An update's own backup (TRIODITIS_UPDATE_BACKUP=1, which
+# deploy/install/update.sh sets) is flushed, files then filesystem (sync -f through a file, never
+# opening a directory), and so is deploy/.last-backup, before it counts; either failing fails it
+# with deploy/.last-backup unchanged; and a path with a newline in it, as given or where it leads,
+# is refused. A stub sync, first on PATH, records its calls, refuses to open any directory under
+# the backups (as a disk whose directories can't be read would), fails sync -f with
+# STUB_SYNCFS_FAIL, and fails to flush deploy/ with STUB_DEPLOY_SYNC_FAIL.
 mkdir -p "$root/syncstub"
 {
   echo '#!/bin/sh'
   echo "printf '%s\\n' \"\$*\" >>\"$root/sync.log\""
   echo '[ -z "${STUB_SYNCFS_FAIL:-}" ] || [ "$1" != -f ] || exit 1'
-  # Opening any directory under the backups fails, as on a disk whose directories can't be read.
-  echo "for a; do case \"\$a\" in \"$backups\"/*) [ ! -d \"\$a\" ] || exit 1 ;; esac; done"
+  echo "for a; do case \"\$a\" in \"$backups\"/*) [ ! -d \"\$a\" ] || exit 1 ;; \"$root/deploy\") [ -z \"\${STUB_DEPLOY_SYNC_FAIL:-}\" ] || exit 1 ;; esac; done"
   echo 'PATH=/usr/bin:/bin exec sync "$@"'
 } >"$root/syncstub/sync"
 chmod +x "$root/syncstub/sync"
+published_in() { sed -n 's/^Backed up project [^ ]* to \(.*\) (archive\.enc.*/\1/p' "$1"; }
+last_path() { sed -n 's/^path=//p' "$root/deploy/.last-backup"; }
+
 spaced="$backups/My Backups/one more"
 : >"$root/sync.log"
 if PATH="$root/syncstub:$PATH" trioditis backup "$spaced" >"$root/spaced.out" 2>&1; then
-  published=$(sed -n 's/^Backed up project [^ ]* to \(.*\) (archive\.enc.*/\1/p' "$root/spaced.out")
-  real_spaced=$(cd "$spaced" && pwd -P)
-  [ -d "$published" ] && [ "$(sed -n 's/^path=//p' "$root/deploy/.last-backup")" = "$published" ] &&
-    grep -qxF -- "-f $published/archive.enc" "$root/sync.log" &&
-    check ok "a backup into new nested directories with spaces in their names flushes their filesystem, and .last-backup names it" ||
-    check fail "a backup into new nested directories with spaces ($(tr '\n' ';' <"$root/sync.log"))"
+  published=$(published_in "$root/spaced.out")
+  [ -d "$published" ] && [ "$(last_path)" = "$published" ] && ! grep -q -- '^-f ' "$root/sync.log" &&
+    check ok "a backup by hand into new nested directories with spaces works as before, making no flush of its own" ||
+    check fail "a backup by hand into new nested directories with spaces ($(tr '\n' ';' <"$root/sync.log"))"
 else
-  check fail "a backup into new nested directories with spaces in their names succeeds ($(tail -2 "$root/spaced.out"))"
+  check fail "a backup by hand into new nested directories with spaces succeeds ($(tail -2 "$root/spaced.out"))"
 fi
-# If the destination won't flush, a backup is published as it always was, with a warning; an
-# update's own backup (TRIODITIS_UPDATE_BACKUP=1) fails instead, and deploy/.last-backup still
-# names the one before.
-if PATH="$root/syncstub:$PATH" STUB_SYNCFS_FAIL=1 trioditis backup "$backups/flush fails/x" >"$root/flush.out" 2>&1; then
-  published=$(sed -n 's/^Backed up project [^ ]* to \(.*\) (archive\.enc.*/\1/p' "$root/flush.out")
-  grep -q "couldn't flush the backup" "$root/flush.out" && [ "$(sed -n 's/^path=//p' "$root/deploy/.last-backup")" = "$published" ] &&
-    check ok "a backup whose flush fails is published as before, with a warning" ||
-    check fail "a backup whose flush fails is published as before, with a warning"
+: >"$root/sync.log"
+if PATH="$root/syncstub:$PATH" TRIODITIS_UPDATE_BACKUP=1 trioditis backup "$spaced" >"$root/spaced.out" 2>&1; then
+  published=$(published_in "$root/spaced.out")
+  [ -d "$published" ] && [ "$(last_path)" = "$published" ] && grep -qxF -- "-f $published/archive.enc" "$root/sync.log" &&
+    check ok "an update's backup is flushed (files, then their filesystem) before .last-backup names it" ||
+    check fail "an update's backup is flushed before .last-backup names it ($(tr '\n' ';' <"$root/sync.log"))"
 else
-  check fail "a backup whose flush fails is published as before ($(tail -1 "$root/flush.out"))"
+  check fail "an update's backup into nested directories with spaces succeeds ($(tail -2 "$root/spaced.out"))"
 fi
 cp "$root/deploy/.last-backup" "$root/last.before.flush"
 PATH="$root/syncstub:$PATH" STUB_SYNCFS_FAIL=1 TRIODITIS_UPDATE_BACKUP=1 trioditis backup "$backups/flush fails/y" >/dev/null 2>&1 &&
@@ -432,79 +433,72 @@ PATH="$root/syncstub:$PATH" STUB_SYNCFS_FAIL=1 TRIODITIS_UPDATE_BACKUP=1 triodit
   { cmp -s "$root/deploy/.last-backup" "$root/last.before.flush" &&
     check ok "an update's backup whose flush fails fails, and deploy/.last-backup still names the one before" ||
     check fail "an update's backup whose flush fails leaves deploy/.last-backup alone"; }
+PATH="$root/syncstub:$PATH" STUB_DEPLOY_SYNC_FAIL=1 TRIODITIS_UPDATE_BACKUP=1 trioditis backup "$backups/record fails" >/dev/null 2>&1 &&
+  check fail "an update's backup whose record can't be flushed fails" ||
+  check ok "an update's backup whose record can't be flushed fails"
+if PATH="$root/syncstub:$PATH" STUB_SYNCFS_FAIL=1 trioditis backup "$backups/flush fails/x" >"$root/flush.out" 2>&1; then
+  [ "$(last_path)" = "$(published_in "$root/flush.out")" ] && check ok "a backup by hand doesn't depend on a flush at all" ||
+    check fail "a backup by hand doesn't depend on a flush at all"
+else
+  check fail "a backup by hand doesn't depend on a flush at all ($(tail -1 "$root/flush.out"))"
+fi
 
-# Beneath a directory that can be searched but not read (as /home often is for other users): the
-# flush never needs to read the directories above the backup's own.
-mkdir "$backups/search-only"
+# Beneath a directory that can be searched but not read, and into one that can be written but not
+# read, an update's backup too.
+mkdir "$backups/search-only" "$backups/write-only"
 chmod 0311 "$backups/search-only"
-trioditis backup "$backups/search-only/mine/backups" >"$root/search-only.out" 2>&1 &&
-  check ok "a backup beneath a directory that can be searched but not read succeeds" ||
-  check fail "a backup beneath a directory that can be searched but not read succeeds ($(tail -1 "$root/search-only.out"))"
-chmod 0755 "$backups/search-only"
-
-# Into a destination that can be written and entered but not read, as before.
-mkdir "$backups/write-only"
 chmod 0300 "$backups/write-only"
-trioditis backup "$backups/write-only" >"$root/write-only.out" 2>&1 &&
-  check ok "a backup into a destination that can be written but not read succeeds" ||
-  check fail "a backup into a destination that can be written but not read succeeds ($(tail -1 "$root/write-only.out"))"
-chmod 0755 "$backups/write-only"
+TRIODITIS_UPDATE_BACKUP=1 trioditis backup "$backups/search-only/mine/backups" >"$root/perm.out" 2>&1 &&
+  check ok "an update's backup beneath a directory that can be searched but not read succeeds" ||
+  check fail "an update's backup beneath a search-only directory ($(tail -1 "$root/perm.out"))"
+TRIODITIS_UPDATE_BACKUP=1 trioditis backup "$backups/write-only" >"$root/perm.out" 2>&1 &&
+  check ok "an update's backup into a destination that can be written but not read succeeds" ||
+  check fail "an update's backup into a write-only destination ($(tail -1 "$root/perm.out"))"
+chmod 0755 "$backups/search-only" "$backups/write-only"
 
-# A destination whose path ends in a newline is refused before anything is made (command
-# substitution would drop the newline and back up beside it).
-newline_dir="$backups/ends-in-newline
-"
-trioditis backup "$newline_dir" >/dev/null 2>&1 && check fail "a destination ending in a newline is refused" ||
-  { [ ! -e "$newline_dir" ] && [ ! -e "$backups/ends-in-newline" ] && check ok "a destination ending in a newline is refused, nothing made" ||
-    check fail "a destination ending in a newline is refused, nothing made"; }
-
-
-# Nor where the path leads, through a link, into a directory with a newline in its name: nothing
-# is published there, and deploy/.last-backup still names the last backup.
+# Paths with a newline: a backup by hand takes them as before; an update's backup refuses them,
+# as given (the end included) or where they lead, with nothing published.
+mid="$backups/My
+Backups"
+if trioditis backup "$mid" >"$root/mid.out" 2>&1 && [ -n "$(ls -A "$mid")" ]; then
+  check ok "a backup by hand into a path with a newline in it works as before"
+else
+  check fail "a backup by hand into a path with a newline in it works as before ($(tail -1 "$root/mid.out"))"
+fi
 cp "$root/deploy/.last-backup" "$root/last.before"
-mkdir "$backups/odd
-name"
-ln -s "$backups/odd
-name" "$backups/alias"
-trioditis backup "$backups/alias/new" >/dev/null 2>&1 && check fail "a destination that leads to a path with a newline is refused" ||
-  { [ -z "$(ls -A "$backups/odd
-name/new" 2>/dev/null)" ] && cmp -s "$root/deploy/.last-backup" "$root/last.before" &&
-    check ok "a destination that leads to a path with a newline is refused, nothing published there" ||
-    check fail "a destination that leads to a path with a newline is refused, nothing published there"; }
-
-# And through a link (its own name has no newline) to a directory whose name ends in one, with
-# the same name without it beside it: neither gets the backup.
+TRIODITIS_UPDATE_BACKUP=1 trioditis backup "$backups/ends-in-newline
+" >/dev/null 2>&1 && check fail "an update's backup into a path ending in a newline is refused" ||
+  { [ ! -e "$backups/ends-in-newline
+" ] && [ ! -e "$backups/ends-in-newline" ] && check ok "an update's backup into a path ending in a newline is refused, nothing made" ||
+    check fail "an update's backup into a path ending in a newline is refused, nothing made"; }
 mkdir "$backups/trailing
 " "$backups/trailing"
 ln -s "$backups/trailing
 " "$backups/to-trailing"
-trioditis backup "$backups/to-trailing" >/dev/null 2>&1 && check fail "a destination that leads to a name ending in a newline is refused" ||
+TRIODITIS_UPDATE_BACKUP=1 trioditis backup "$backups/to-trailing" >/dev/null 2>&1 &&
+  check fail "an update's backup through a link to a name ending in a newline is refused" ||
   { [ -z "$(ls -A "$backups/trailing
 ")" ] && [ -z "$(ls -A "$backups/trailing")" ] && cmp -s "$root/deploy/.last-backup" "$root/last.before" &&
-    check ok "a destination that leads to a name ending in a newline is refused, nothing published in it or beside it" ||
-    check fail "a destination that leads to a name ending in a newline is refused, nothing published in it or beside it"; }
-
-# The same through a link and then '..', which the shell reads as alias/backup.
+    check ok "an update's backup through a link to a name ending in a newline is refused, nothing published in it or beside it" ||
+    check fail "an update's backup through a link to a name ending in a newline is refused"; }
 mkdir -p "$backups/physical" "$backups/logical/odd
 dir/backup"
 ln -s "$backups/logical/odd
 dir" "$backups/dotdot-alias"
 ln -s "$backups/physical" "$backups/dotdot-alias/link"
-trioditis backup "$backups/dotdot-alias/link/../backup" >/dev/null 2>&1 && check fail "a destination through a link and '..' into a newline path is refused" ||
+TRIODITIS_UPDATE_BACKUP=1 trioditis backup "$backups/dotdot-alias/link/../backup" >/dev/null 2>&1 &&
+  check fail "an update's backup through a link and '..' into a newline path is refused" ||
   { [ -z "$(ls -A "$backups/logical/odd
 dir/backup")" ] && cmp -s "$root/deploy/.last-backup" "$root/last.before" &&
-    check ok "a destination through a link and '..' into a newline path is refused, nothing published there" ||
-    check fail "a destination through a link and '..' into a newline path is refused, nothing published there"; }
+    check ok "an update's backup through a link and '..' into a newline path is refused, nothing published there" ||
+    check fail "an update's backup through a link and '..' into a newline path is refused"; }
 
-# A link on the way that leads nowhere (a disk not mounted) stops mkdir, as it always has:
-# nothing is made where it points.
+# A link on the way that leads nowhere (a disk not mounted) stops mkdir, as it always has.
 ln -s "$backups/not-mounted/backups" "$backups/offsite"
 trioditis backup "$backups/offsite/server" >/dev/null 2>&1 && check fail "a destination through a link that leads nowhere fails" ||
   { [ ! -e "$backups/not-mounted" ] && check ok "a destination through a link that leads nowhere fails, nothing made where it points" ||
     check fail "a destination through a link that leads nowhere fails, nothing made where it points"; }
 (cd "$backups" && trioditis backup missing/../offsite/server >/dev/null 2>&1) && check fail "and behind a name that isn't there and '..'" ||
   { [ ! -e "$backups/not-mounted" ] && check ok "and behind a name that isn't there and '..'" || check fail "and behind a name that isn't there and '..'"; }
-(cd "$backups" && trioditis backup offsite/server >/dev/null 2>&1) && check fail "and given as a relative path too" ||
-  { [ ! -e "$backups/not-mounted" ] && check ok "and given as a relative path too" || check fail "and given as a relative path too"; }
 
 finish

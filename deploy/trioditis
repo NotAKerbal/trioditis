@@ -335,21 +335,30 @@ case "${1:-}" in
     outside() {
       case "$1/" in "$checkout_dir"/*) echo "Back up outside the checkout: image builds copy it." >&2; exit 2 ;; esac
     }
-    # As it always has: the destination as given, resolved and checked, made, and entered. Its
-    # path goes into deploy/.last-backup as one line, so one with a newline in it, as given or
-    # where it leads, is refused.
-    case "$2" in *'
+    # An update's own backup (deploy/install/update.sh sets TRIODITIS_UPDATE_BACKUP=1) is one the
+    # update records and then relies on: below, it's flushed to disk and deploy/.last-backup is
+    # written durably, and here, as that record names its path on one line, a path with a newline
+    # in it (as given, or where it leads) is refused. Every other backup goes as it always has.
+    update_backup=0
+    [ "${TRIODITIS_UPDATE_BACKUP:-}" != 1 ] || update_backup=1
+    if [ "$update_backup" = 1 ]; then
+      case "$2" in *'
 '*) echo "The backup directory's path has a newline in it; pick another." >&2; exit 2 ;; esac
+    fi
     planned=$(realpath -m -- "$2") || { echo "Can't resolve $2." >&2; exit 2; }
     outside "$planned"
     mkdir -p "$2"
-    # With a newline it ends in kept (command substitution would drop it).
-    dir=$(cd "$2" && pwd -P && echo x)
-    dir=${dir%x}
-    dir=${dir%'
+    if [ "$update_backup" = 1 ]; then
+      # With a newline it ends in kept (command substitution would drop it).
+      dir=$(cd "$2" && pwd -P && echo x)
+      dir=${dir%x}
+      dir=${dir%'
 '}
-    case "$dir" in *'
+      case "$dir" in *'
 '* | '') echo "The backup directory leads to a path with a newline in it (or nowhere); pick another." >&2; exit 2 ;; esac
+    else
+      dir=$(cd "$2" && pwd -P)
+    fi
     outside "$dir"
     # The settings in the clear, and the keys' values the last check looks for, stay in memory,
     # beside the snapshot ($plain, made above).
@@ -590,29 +599,23 @@ case "${1:-}" in
     work=''
     reserved=''
     published=$name
-    # Flushed to disk before it's reported: the files, then the whole filesystem they're on (syncfs,
-    # through one of them), which reaches the backup's directory, its entry in the destination and
-    # any directory mkdir made for it, all without opening a directory (any may be unreadable). An
-    # update's own backup (update.sh, TRIODITIS_UPDATE_BACKUP=1) must be: the update records it and
-    # goes on to change the data, so a backup a power cut could take away fails it. Any other
-    # backup is published as it always was if the destination won't flush (some network shares
-    # refuse it), with a warning.
-    if ! { sync "$name/archive.enc" "$name/secrets.env.enc" "$name/backup.info" && sync -f "$name/archive.enc"; }; then
-      if [ "${TRIODITIS_UPDATE_BACKUP:-}" = 1 ]; then
-        echo "Couldn't flush the backup to disk in $dir, so the update can't rely on it." >&2
-        exit 1
-      fi
-      echo "warning: couldn't flush the backup to disk in $dir; it's published, but a power cut before the system writes it out could lose it." >&2
-    fi
     # The last backup of this install, for the installer: an upgrade that changes the database
-    # images wants one made at the version it upgrades from. Written whole and flushed
-    # (lifecycle.sh, marker_write); a failure here is the installer's to notice, as before.
-    # While an update is under way (deploy/.update), it names the update's own backup, which
-    # update --resume and the installer's --update-backup check, until the update is over: only
-    # that backup (update.sh sets TRIODITIS_UPDATE_BACKUP=1) writes it then, never a restore's
+    # images wants one made at the version it upgrades from. While an update is under way
+    # (deploy/.update), it names the update's own backup, which update --resume and the
+    # installer's --update-backup check, so only that backup writes it then, never a restore's
     # recovery backup or one run by hand.
-    if [ ! -e "$(update_file)" ] || [ "${TRIODITIS_UPDATE_BACKUP:-}" = 1 ]; then
-      marker_write "$here/.last-backup" "$(printf 'version=%s\ncreated=%s\npath=%s' "${version:-unknown}" "$created" "$name")" || true
+    if [ "$update_backup" = 1 ]; then
+      # The update records this backup and goes on to change the data, so it must be on disk
+      # first, and so must the record: the files, then the whole filesystem they're on (syncfs,
+      # through one of them, never opening a directory, any of which may be unreadable), then
+      # deploy/.last-backup written whole and flushed. Either failing fails the backup, and the
+      # update with it, before anything changes.
+      sync "$name/archive.enc" "$name/secrets.env.enc" "$name/backup.info" && sync -f "$name/archive.enc" ||
+        { echo "Couldn't flush the backup to disk in $dir, so the update can't rely on it." >&2; exit 1; }
+      marker_write "$here/.last-backup" "$(printf 'version=%s\ncreated=%s\npath=%s' "${version:-unknown}" "$created" "$name")" ||
+        { echo "Couldn't record the backup in deploy/.last-backup, so the update can't rely on it." >&2; exit 1; }
+    elif [ ! -e "$(update_file)" ]; then
+      printf 'version=%s\ncreated=%s\npath=%s\n' "${version:-unknown}" "$created" "$name" >"$here/.last-backup" || true
     fi
     ;;
   restore)
