@@ -45,11 +45,18 @@ held=no
 [ ! -e "$deploy/.bridge-hold" ] || held=$(sed -n 's/^state=//p' "$deploy/.bridge-hold")
 bridges=$(docker ps -aq --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=bridge-whatsapp | wc -l)
 echo "$* held=$held bridges=$bridges" >>"$deploy/../installs"
+if [ -e "$deploy/../fail-after-postgres" ]; then
+  rm -f "$deploy/../fail-after-postgres"
+  docker create --name "$project-postgres-1" --label "com.docker.compose.project=$project" \
+    --label com.docker.compose.service=postgres --entrypoint true alpine/socat:1.8.0.3@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e >/dev/null
+  exit 1
+fi
+[ ! -e "$deploy/../exit-unsettled" ] || exit 0
 sed -i '/^RESTORE_PENDING=/d' "$deploy/.env"
 rm -f "$deploy/.restore-settle"
 EOF
 chmod +x "$root/deploy/install/install.sh"
-printf '/deploy/.env*\n/deploy/.operation.lock\n/deploy/.last-backup\n/deploy/.restore-settle*\n/deploy/.bridge-hold*\n/deploy/.update*\n/installs\n/pairs\n/env\n/out\n/before-*\n' >"$root/.gitignore"
+printf '/deploy/.env*\n/deploy/.operation.lock\n/deploy/.last-backup\n/deploy/.restore-settle*\n/deploy/.bridge-hold*\n/deploy/.update*\n/installs\n/pairs\n/env\n/out\n/before-*\n/fail-after-postgres\n/exit-unsettled\n' >"$root/.gitignore"
 gitc "$root" init -q
 gitc "$root" add -A
 gitc "$root" commit -qm one
@@ -88,6 +95,13 @@ run second_trioditis restore --yes --keys "$backups/keys" --project "$other" "$b
 [ "$status" = 2 ] && [ ! -e "$second/c/deploy/.env" ] && check ok "restore refuses --prepare-only after --" ||
   check fail "restore refuses --prepare-only after -- ($(tail -1 "$root/out"))"
 
+# Refused before anything changes: installer help, or an option the installer doesn't take.
+for extra in --help "--bogus" "--public-url"; do
+  run second_trioditis restore --yes --keys "$backups/keys" --project "$other" "$b1" -- $extra
+  [ "$status" = 2 ] && [ ! -e "$second/c/deploy/.env" ] && [ -z "$(docker volume ls -q --filter "label=com.docker.compose.project=$other")" ] &&
+    check ok "restore refuses $extra after --, before anything changes" || check fail "restore refuses $extra after -- ($(tail -1 "$root/out"))"
+done
+
 # Refused: the target project already has a volume of one of those names.
 docker volume create "${other}_postgres" >/dev/null
 run second_trioditis restore --yes --keys "$backups/keys" --project "$other" "$b1"
@@ -122,6 +136,29 @@ newer=$(contents "$project")
 docker run -d --name "$other-bridge" --restart always --log-driver none --label "com.docker.compose.project=$other" \
   --label com.docker.compose.service=bridge-whatsapp --entrypoint sleep "$tool" 3600 >/dev/null
 rm -f "$second/c/deploy/.bridge-hold"
+# A volume of B's name for a kind the backup has, but another project's (by its labels): never
+# touched.
+make_volume caddy-data
+fill caddy-data 'echo cert >/v/c'
+trioditis backup "$backups" >"$root/out"
+b3=$(sed -n 's/^Backed up project [^ ]* to \(.*\) (archive\.enc.*/\1/p' "$root/out")
+docker volume create --label com.docker.compose.project=intruder --label com.docker.compose.volume=caddy-data "${other}_caddy-data" >/dev/null
+docker run --rm --log-driver none -v "${other}_caddy-data:/v" --entrypoint sh "$tool" -c 'echo theirs >/v/x'
+run second_trioditis restore --yes --project "$other" --recovery-dir "$backups" "$b3"
+[ "$status" != 0 ] && grep -q "isn't project $other's caddy-data volume" "$root/out" &&
+  [ "$(docker run --rm --log-driver none -v "${other}_caddy-data:/v:ro" --entrypoint cat "$tool" /v/x)" = theirs ] &&
+  check ok "a volume of the target's name that's another project's (by its labels) is refused, untouched" ||
+  check fail "a volume of the target's name that's another project's is refused, untouched ($(tail -2 "$root/out"))"
+docker volume rm -f "${other}_caddy-data" >/dev/null
+# A kind of volume this bundle doesn't have (archive_postgres would make B_archive_postgres).
+make_volume archive_postgres
+trioditis backup "$backups" >"$root/out"
+b4=$(sed -n 's/^Backed up project [^ ]* to \(.*\) (archive\.enc.*/\1/p' "$root/out")
+run second_trioditis restore --yes --project "$other" --recovery-dir "$backups" "$b4"
+[ "$status" != 0 ] && grep -q "isn't one of this bundle's" "$root/out" && ! docker volume inspect "${other}_archive_postgres" >/dev/null 2>&1 &&
+  check ok "a volume kind this bundle doesn't have isn't restored into another project" ||
+  check fail "a volume kind this bundle doesn't have isn't restored into another project ($(tail -2 "$root/out"))"
+docker volume rm -f "${project}_archive_postgres" "${project}_caddy-data" >/dev/null
 run second_trioditis restore --yes "$b2"
 [ "$status" != 0 ] && grep -q -- "--project $other" "$root/out" && check ok "a backup of another project needs --project naming this install's" ||
   check fail "a backup of another project needs --project naming this install's ($(tail -1 "$root/out"))"
@@ -147,5 +184,31 @@ if [ -n "$recovery" ]; then
 else
   check fail "its recovery backup, made first, opens with its own key (none found)"
 fi
+# A third host: the restore's installer is cut off after it started Postgres. The same command run
+# again only runs the installer (the data and settings are the backup's already), rather than
+# refusing its own container.
+third=$(mktemp -d)
+gitc "$root" clone -q "$root" "$third/c"
+cp "$root/deploy/install/install.sh" "$third/c/deploy/install/install.sh"
+third_project="${project}y"
+touch "$third/c/fail-after-postgres"
+run "$third/c/deploy/trioditis" restore --yes --keys "$backups/keys" --project "$third_project" "$b1" -- --no-updater
+first_status=$status
+run "$third/c/deploy/trioditis" restore --yes --keys "$backups/keys" --project "$third_project" "$b1" -- --no-updater
+[ "$first_status" != 0 ] && [ "$status" = 0 ] && [ "$(wc -l <"$third/c/installs")" = 2 ] && [ ! -e "$third/c/deploy/.restore-settle" ] &&
+  [ "$(contents "$third_project")" = "$as_backed_up" ] &&
+  check ok "a restore cut off after its installer started Postgres finishes when run again, by running only the installer" ||
+  check fail "a restore cut off after its installer started Postgres finishes when run again ($(tail -2 "$root/out"))"
+# An installer that exits 0 without settling the restored sends doesn't count as a restore done.
+docker ps -aq --filter "label=com.docker.compose.project=$third_project" | xargs -r docker rm -f >/dev/null
+docker volume ls -q --filter "label=com.docker.compose.project=$third_project" | xargs -r docker volume rm -f >/dev/null
+rm -rf "$third/c/deploy/.env" "$third/c/deploy/.restore-settle" "$third/c/installs"
+touch "$third/c/exit-unsettled"
+run "$third/c/deploy/trioditis" restore --yes --keys "$backups/keys" --project "$third_project" "$b1"
+[ "$status" != 0 ] && grep -q "didn't finish settling" "$root/out" && check ok "an installer that exits without settling fails the restore" ||
+  check fail "an installer that exits without settling fails the restore ($(tail -1 "$root/out"))"
+docker ps -aq --filter "label=com.docker.compose.project=$third_project" | xargs -r docker rm -f >/dev/null
+docker volume ls -q --filter "label=com.docker.compose.project=$third_project" | xargs -r docker volume rm -f >/dev/null
+rm -rf "$third"
 cleanup_second
 finish

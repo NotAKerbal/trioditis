@@ -37,7 +37,8 @@ take_lock() {
   locked=1
   # A bridge hold whose activation was cut off is finished before anything else (lifecycle.sh).
   # Before the install's project is known (a restore, a backup), that's done once it is, below.
-  [ -z "${project:-}" ] || [ "${fresh:-0}" = 1 ] || finish_hold
+  # Not for fence, which holds the bridges itself, and whose --check must see a hold as it is.
+  [ "${1:-}" = keep-hold ] || [ -z "${project:-}" ] || [ "${fresh:-0}" = 1 ] || finish_hold
 }
 finish_hold() {
   hold_complete || { echo "Couldn't finish holding the bridges (deploy/.bridge-hold): their containers are still there. Run this again." >&2; exit 1; }
@@ -656,14 +657,28 @@ case "${1:-}" in
     # restored server starts (its mode, bind, trusted proxies, edge network, proxy address, frame
     # ancestors, updater, prebuilt images): a backup from another server, or another mode, is
     # started the way this one runs.
+    # Only the installer's options for how a server runs, each with its value where it takes one,
+    # checked before anything changes: one that would print help and stop, or leave the restore
+    # unfinished, is refused here rather than after the data has been replaced.
+    expect_value=''
     for option in "$@"; do
+      if [ -n "$expect_value" ]; then
+        expect_value=''
+        continue
+      fi
       case "$option" in
-        --prepare-only | --update-backup | --update-backup=* | --new-server-keys | --if-changed)
-          echo "deploy/trioditis restore runs the installer to start the restored server; it doesn't take $option." >&2
+        --port | --host | --bind | --public-url | --trusted-proxies | --domain | --networks | --telegram-api-id | \
+          --telegram-api-hash | --edge-network | --proxy-address | --frame-ancestors | --images-from | --image-ids)
+          expect_value=$option
+          ;;
+        --local | --updater | --no-updater | --no-setup-link | --without-backup) ;;
+        *)
+          echo "deploy/trioditis restore passes only install.sh's options for how the server runs after --, and not $option." >&2
           exit 2
           ;;
       esac
     done
+    [ -z "$expect_value" ] || { echo "$expect_value needs a value." >&2; exit 2; }
     [ -n "$source" ] || { echo "$usage" >&2; exit 2; }
     [ -z "$target_project" ] || printf '%s\n' "$target_project" | grep -qxE '[a-z0-9][a-z0-9_-]*' ||
       { echo "--project takes a Compose project name: lowercase letters, digits, - and _." >&2; exit 2; }
@@ -679,6 +694,27 @@ case "${1:-}" in
         echo "Carrying on with the restore that was cut off (deploy/.env is its own)."
         fresh=1
         env_text=''
+      fi
+    fi
+    # A restore onto a checkout with no install that was cut off once the data and settings were
+    # this backup's (its marker says `ready` or `settled`, for this backup and this project): only
+    # the installer is left to run, as the restore would have, with the options given again. (Its
+    # first attempt may have made containers, which a restore from the start would take for
+    # another checkout's.)
+    if [ -f "$here/.restore-settle" ] && grep -qx 'fresh=1' "$here/.restore-settle" &&
+      grep -qxE 'state=(ready|settled)' "$here/.restore-settle"; then
+      resume_backup=$(sed -n 's/^id=//p' "$source/backup.info" 2>/dev/null | head -1)
+      resume_project=$(sed -n 's/^project=//p' "$here/.restore-settle")
+      if [ -n "$resume_backup" ] && [ "$(sed -n 's/^backup_id=//p' "$here/.restore-settle")" = "$resume_backup" ] &&
+        [ -n "$resume_project" ] && [ "$resume_project" = "${target_project:-$(sed -n 's/^project=//p' "$source/backup.info" 2>/dev/null | head -1)}" ]; then
+        echo "The data and settings are already this backup's (a restore cut off before): starting the restored server."
+        "$here/install/install.sh" --no-setup-link "$@" ||
+          { echo "The server didn't start (above). Fix the cause and run this again, or deploy/install/install.sh." >&2; exit 1; }
+        [ ! -e "$here/.restore-settle" ] && ! grep -q '^RESTORE_PENDING=' "$env_file" ||
+          { echo "The installer didn't finish settling the restored sends. Run this again, or deploy/install/install.sh." >&2; exit 1; }
+        marker_remove "$(update_file)" || echo "Couldn't remove deploy/.update; remove it by hand." >&2
+        echo "Restored project $resume_project from $source."
+        exit 0
       fi
     fi
     # Under the lock (taken above), before anything else: deploy/.env as it is, checked, or,
@@ -859,6 +895,8 @@ since=$(date +%s)" || refuse "Couldn't write deploy/.bridge-hold."
     printf '%s\n' "$manifest_text" | head -1 | grep -qxE 'trioditis-backup [12]' || refuse "The backup's archive has no manifest backup wrote."
     volumes=$(printf '%s\n' "$manifest_text" | sed -n 's/^volume \([^ ]*\) [0-9]* [0-9]*$/\1/p')
     [ -n "$volumes" ] || refuse "The backup's manifest lists no volumes."
+    # The volumes this bundle defines (compose.yml's top-level volumes).
+    bundle_volumes=$(sed -n '/^volumes:/,$p' "$here/compose/compose.yml" | sed -n 's/^  \([A-Za-z0-9][A-Za-z0-9_.-]*\):.*/\1/p')
     for volume in $volumes; do
       case "$volume" in "${backup_project}_"*) ;; *) refuse "The backup holds volume $volume, which isn't its project's ($backup_project)." ;; esac
       printf '%s\n' "$volume" | grep -qxE '[A-Za-z0-9][A-Za-z0-9_.-]*' || refuse "The backup's manifest names a volume oddly ($volume)."
@@ -867,6 +905,19 @@ since=$(date +%s)" || refuse "Couldn't write deploy/.bridge-hold."
       target_volume="${project}_${volume#"${backup_project}_"}"
       [ "$fresh" = 0 ] || ! printf '%s\n' "$docker_volumes" | grep -qxF "$target_volume" || resumed_volume "$target_volume" ||
         refuse "A volume named $target_volume is already on this Docker. Restore from the checkout it belongs to, or remove it first."
+      # Into another project, each volume must be one of this bundle's (compose.yml's volumes), and
+      # one already there must be this project's of that kind by its labels: a name made by joining
+      # the project and the kind could otherwise be another project's volume (messages_archive_postgres
+      # is project messages_archive's postgres).
+      if [ "$backup_project" != "$project" ]; then
+        printf '%s\n' "$bundle_volumes" | grep -qxF "${volume#"${backup_project}_"}" ||
+          refuse "The backup holds volume $volume, which isn't one of this bundle's, so it isn't restored into another project."
+        if docker volume inspect "$target_volume" >/dev/null 2>&1; then
+          [ "$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}/{{index .Labels "com.docker.compose.volume"}}' "$target_volume")" = \
+            "$project/${volume#"${backup_project}_"}" ] ||
+            refuse "The volume $target_volume on this Docker isn't project $project's ${volume#"${backup_project}_"} volume, so it isn't touched."
+        fi
+      fi
     done
     # shellcheck disable=SC2016 # expanded in the container
     stray=$( { stream "$source_dir"; echo "$?" >"$work/read"; } |
@@ -953,7 +1004,7 @@ since=$(date +%s)" || refuse "Couldn't write deploy/.bridge-hold."
     trap '' INT TERM HUP
     write_marker() {
       marker_tmp=$(mktemp "$here/.restore-settle.XXXXXX") &&
-        printf 'state=%s\nbackup_at=%s\nrestore_id=%s\nbackup_id=%s\nfresh=%s\n' "$1" "$backup_at" "$restore_id" "$backup_key_id" "$fresh" >"$marker_tmp" &&
+        printf 'state=%s\nbackup_at=%s\nrestore_id=%s\nbackup_id=%s\nfresh=%s\nproject=%s\n' "$1" "$backup_at" "$restore_id" "$backup_key_id" "$fresh" "$project" >"$marker_tmp" &&
         mv -f "$marker_tmp" "$here/.restore-settle" ||
         { rm -f "$marker_tmp"; echo "Couldn't write deploy/.restore-settle." >&2; return 1; }
     }
@@ -993,6 +1044,12 @@ since=$(date +%s)" || refuse "Couldn't write deploy/.bridge-hold."
             --label "com.docker.compose.volume=${volume#"${project}_"}" --label "trioditis.restore=$restore_id" "$volume" >/dev/null || return 1
         if [ "$fresh" = 1 ] && [ "$(restore_label "$volume")" != "$restore_id" ]; then
           echo "The volume $volume on this Docker isn't one this restore made; it's left as it is." >&2
+          return 1
+        fi
+        if [ "$4" != "$project" ] &&
+          [ "$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}/{{index .Labels "com.docker.compose.volume"}}' "$volume")" != \
+            "$project/${volume#"${project}_"}" ]; then
+          echo "The volume $volume on this Docker isn't project $project's; it's left as it is." >&2
           return 1
         fi
       done
@@ -1070,8 +1127,9 @@ $name=$(value_in "$name" "$env_text")"
     # The installer starts the server: it builds this version's images, settles the restored
     # sends before the gateway starts, and checks everything is healthy.
     echo "Starting the restored server"
-    if ! "$here/install/install.sh" --no-setup-link "$@"; then
-      echo "The data and settings are the backup's, but the server didn't start (above). Fix the cause and run deploy/install/install.sh, which settles the restored sends before it starts anything that sends." >&2
+    if ! "$here/install/install.sh" --no-setup-link "$@" ||
+      [ -e "$here/.restore-settle" ] || grep -q '^RESTORE_PENDING=' "$env_file"; then
+      echo "The data and settings are the backup's, but the server didn't start, or didn't finish settling the restored sends (above). Fix the cause and run deploy/install/install.sh, which settles them before it starts anything that sends." >&2
       [ -z "$recovery" ] || echo "To go back to the server as it was: deploy/trioditis restore $recovery" >&2
       exit 1
     fi
@@ -1253,7 +1311,7 @@ BACKUP_KEY=$backup_key"
   fence)
     # deploy/install/fence.sh, as root, holding the lock (on descriptor 9).
     shift
-    take_lock
+    take_lock keep-hold
     [ "$fresh" = 1 ] || check_env_text
     exec bash "$here/install/fence.sh" "$@"
     ;;

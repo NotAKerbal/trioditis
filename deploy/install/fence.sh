@@ -94,27 +94,31 @@ networks() {
   done | sort -u
 }
 
-# rules ALLOW MODE: the rule file's text.
+# rules ALLOW MODE ID: the rule file's text. Every rule carries the fence's ID (a comment), so
+# fence --check can tell the table that's loaded is this file's, not one left from before.
 rules() {
-  local allow=$1 mode=$2 address=${1%:*} port=${1##*:}
+  local allow=$1 mode=$2 id=$3 address=${1%:*} port=${1##*:}
   printf '# trioditis fence. Written by deploy/trioditis fence; removed by deploy/trioditis fence --remove.\n'
-  printf '# project=%s\n# allow=%s\n# host=%s\n# mode=%s\n' "${project:-}" "$allow" "${public_host:-}" "$mode"
+  printf '# project=%s\n# allow=%s\n# host=%s\n# mode=%s\n# id=%s\n' "${project:-}" "$allow" "${public_host:-}" "$mode" "$id"
   local drops=() line
   if [ "$mode" = all-bridges ]; then
     drops+=('iifname "br-*" oifname != "br-*" oifname != "docker0" drop')
     drops+=('iifname "docker0" oifname != "docker0" oifname != "br-*" drop')
   else
-    while read -r id name internal bridge; do
-      [ -n "$id" ] || continue
-      printf '# network=%s %s %s %s\n' "$id" "$name" "$internal" "$bridge"
+    local net_id name internal bridge
+    while read -r net_id name internal bridge; do
+      [ -n "$net_id" ] || continue
+      printf '# network=%s %s %s %s\n' "$net_id" "$name" "$internal" "$bridge"
       [ "$internal" = true ] || drops+=("iifname \"$bridge\" oifname != \"$bridge\" drop")
     done <<<"$inventory"
   fi
   printf 'table inet %s\ndelete table inet %s\ntable inet %s {\n' "$table" "$table" "$table"
   printf '\tchain forward {\n\t\ttype filter hook forward priority -10; policy accept;\n'
-  printf '\t\tct state established,related accept\n'
-  printf '\t\tip daddr %s tcp dport %s accept\n' "$address" "$port"
-  for line in "${drops[@]}"; do printf '\t\t%s\n' "$line"; done
+  # Replies on connections that came in (the proxy's requests to the server) pass; a connection
+  # the server opened itself, even one opened before the fence, doesn't.
+  printf '\t\tct direction reply accept comment "fence:%s"\n' "$id"
+  printf '\t\tip daddr %s tcp dport %s accept comment "fence:%s"\n' "$address" "$port" "$id"
+  for line in "${drops[@]}"; do printf '\t\t%s comment "fence:%s"\n' "$line" "$id"; done
   printf '\t}\n}\n'
 }
 
@@ -142,9 +146,14 @@ fence() {
   if [ "$mode" = all-bridges ]; then
     # Every bridge on the host: refused while another project's containers are on it.
     local others
-    others=$(docker ps -a --format '{{.Label "com.docker.compose.project"}}|{{.Names}}' |
-      awk -F'|' -v mine="${project:-}" -v also=" ${also[*]} " '$1 != mine && index(also, " " $1 " ") == 0 { print ($1 == "" ? "(no project)" : $1) ": " $2 }') ||
-      die "Couldn't list Docker's containers."
+    # Containers with no project label count too, as "(no project)", which --also can name.
+    local listing
+    listing=$(docker ps -a --format '{{.Label "com.docker.compose.project"}}|{{.Names}}') || die "Couldn't list Docker's containers."
+    others=$(printf '%s\n' "$listing" | awk -F'|' -v mine="${project:-}" -v also="$(printf '%s\n' "${also[@]}")" '
+      BEGIN { n = split(also, list, "\n"); for (i = 1; i <= n; i++) named[list[i]] = 1 }
+      NF == 0 { next }
+      { p = ($1 == "" ? "(no project)" : $1) }
+      !(mine != "" && p == mine) && !(p in named) { print p ": " $2 }')
     [ -z "$others" ] ||
       die "--all-bridges would fence these containers of other projects too: $(echo "$others" | tr '\n' ';' | sed 's/;$//; s/;/; /g'). Name each project with --also <project> if that's meant, or use the inventory form (no --all-bridges)."
   fi
@@ -166,8 +175,9 @@ since=$(date +%s)" || die "Couldn't write deploy/.bridge-hold."
   fi
   say "Writing and loading the fence ($rules_file)"
   mkdir -p "$(dirname "$rules_file")"
-  local text
-  text=$(rules "$allow" "$mode")
+  local text id
+  id=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+  text=$(rules "$allow" "$mode" "$id")
   marker_write "$rules_file" "$text" || die "Couldn't write $rules_file."
   nft -f "$rules_file" || die "nftables refused the fence ($rules_file, above)."
   boot_load "$boot_conf" "$rules_file"
@@ -196,18 +206,29 @@ check() {
   local problems=() message
   [ -f "$rules_file" ] || die "No fence here ($rules_file)."
   message=$(hold_check) || problems+=("$message")
-  nft list table inet "$table" >/dev/null 2>&1 || problems+=("The fence's table (inet $table) isn't loaded.")
-  local allow mode
+  local allow mode id live want have
   allow=$(rule_value allow)
   mode=$(rule_value mode)
+  id=$(rule_value id)
+  # The table loaded must be the one this file holds: every one of its rules, with its ID (a fence
+  # whose file was written but not loaded leaves an older table, or none).
+  if live=$(nft list table inet "$table" 2>/dev/null); then
+    want=$(grep -c "comment \"fence:$id\"" "$rules_file" || true)
+    have=$(printf '%s\n' "$live" | grep -c "comment \"fence:$id\"" || true)
+    [ -n "$id" ] && [ "$want" -gt 0 ] && [ "$have" = "$want" ] &&
+      printf '%s\n' "$live" | grep -q 'hook forward priority' ||
+      problems+=("The fence's table that's loaded isn't the one in $rules_file: run fence again.")
+  else
+    problems+=("The fence's table (inet $table) isn't loaded.")
+  fi
   public_host=${public_host:-$(rule_value host)}
   if [ "$mode" = inventory ]; then
-    local now id name internal bridge recorded
+    local now net_id name internal bridge recorded
     now=$(networks) || die "Couldn't read the project's networks."
-    while read -r id name internal bridge; do
-      [ -n "$id" ] && [ "$internal" != true ] || continue
+    while read -r net_id name internal bridge; do
+      [ -n "$net_id" ] && [ "$internal" != true ] || continue
       recorded=$(sed -n "s/^# network=\([^ ]*\) $name .*/\1/p" "$rules_file" | head -1)
-      [ "$recorded" = "$id" ] || problems+=("Network $name ($bridge) isn't fenced as it is now (the rule file has ${recorded:-no entry for it}): run fence again.")
+      [ "$recorded" = "$net_id" ] || problems+=("Network $name ($bridge) isn't fenced as it is now (the rule file has ${recorded:-no entry for it}): run fence again.")
     done <<<"$now"
   fi
   # Probes from each non-internal network of the project (with no install, there are none yet).

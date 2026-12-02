@@ -30,9 +30,12 @@ for name in proxy outside; do
   docker run -d --name "$project-$name" --hostname "$name" --network "$lan" --log-driver none \
     -v "$root/https.caddy:/etc/caddy/Caddyfile:ro" "$caddy" >/dev/null
 done
+# An echo server outside, for a connection the server opened before the fence.
+docker run -d --name "$project-echo" --network "$lan" --log-driver none "$tool" TCP-LISTEN:9000,fork,reuseaddr EXEC:cat >/dev/null
 ip_of() { docker inspect -f "{{(index .NetworkSettings.Networks \"$lan\").IPAddress}}" "$1"; }
 proxy_ip=$(ip_of "$project-proxy")
 outside_ip=$(ip_of "$project-outside")
+echo_ip=$(ip_of "$project-echo")
 
 # The stand-in host, with bash and nftables, the images the fence and this test use, and a checkout.
 # Its Docker keeps its data in a volume of this project's, so the cleanup removes it.
@@ -59,7 +62,16 @@ in_host "
   docker run -d --name fp-bridge --restart always --network fp_default --label com.docker.compose.project=fp \
     --label com.docker.compose.service=bridge-whatsapp --entrypoint sleep '$tool' 3600 >/dev/null &&
   docker run -d --name fp-postgres --restart always --network fp_default --label com.docker.compose.project=fp \
-    --label com.docker.compose.service=postgres --entrypoint socat '$tool' TCP-LISTEN:5432,fork,reuseaddr SYSTEM:'echo up' >/dev/null"
+    --label com.docker.compose.service=postgres --entrypoint socat '$tool' TCP-LISTEN:5432,fork,reuseaddr SYSTEM:'echo up' >/dev/null &&
+  docker run -d --name fp-caddy --restart always --network fp_default -p 8082:8082 --label com.docker.compose.project=fp \
+    --label com.docker.compose.service=caddy --entrypoint socat '$tool' TCP-LISTEN:8082,fork,reuseaddr SYSTEM:'echo up' >/dev/null &&
+  docker run -d --name fp-gateway --network fp_default --label com.docker.compose.project=fp --label com.docker.compose.service=gateway \
+    --entrypoint sh '$tool' -c 'while sleep 1; do echo ping; done | socat - TCP:$echo_ip:9000 >/tmp/echoes' >/dev/null"
+host_ip=$(ip_of "$host")
+# inbound: a request from outside to the server's published port, which only works if its replies
+# get out.
+inbound() { docker run --rm --network "$lan" --log-driver none --entrypoint sh "$tool" -c "nc -w 3 $host_ip 8082" 2>/dev/null; }
+echoes() { in_host 'docker exec fp-gateway sh -c "wc -l </tmp/echoes"' 2>/dev/null | tr -d ' '; }
 # probe NETWORK ADDRESS: a whole HTTPS exchange from a container on NETWORK, or why not.
 probe() {
   in_host "docker run --rm --network $1 '$node_image' node -e \"
@@ -70,6 +82,9 @@ probe() {
 within() { in_host "docker run --rm --network fp_default --entrypoint sh '$tool' -c 'nc -w 3 fp-postgres 5432'" 2>/dev/null; }
 case "$(probe fp_default "$outside_ip")" in ok*) check ok "before the fence, the outside address answers from the project's network" ;; *) check fail "before the fence, the outside address answers" ;; esac
 [ "$(within)" = up ] && check ok "and traffic within the network flows" || check fail "and traffic within the network flows"
+[ "$(inbound)" = up ] && check ok "and a request from outside to its published port gets its answer" || check fail "and a request from outside gets its answer"
+sleep 3
+[ "$(echoes)" -gt 0 ] && check ok "and a connection it opened to the outside is flowing" || check fail "and a connection it opened to the outside is flowing ($(echoes))"
 case "$(probe fp_default "$proxy_ip")" in ok*) check ok "and so does the proxy" ;; *) check fail "and so does the proxy" ;; esac
 
 # The fence, in its inventory form.
@@ -83,13 +98,19 @@ rules=$(in_host "cat /etc/nftables.d/trioditis-fence.nft" || true)
 default_id=$(in_host 'docker network inspect -f {{.Id}} fp_default')
 signin_id=$(in_host 'docker network inspect -f {{.Id}} fp_signin')
 echo "$rules" | grep -q "^# network=$default_id fp_default false br-" && echo "$rules" | grep -q "^# network=$signin_id fp_signin true br-" &&
-  [ "$(echo "$rules" | grep -c ' drop$')" = 1 ] && check ok "the rule file names each network by ID, and only the non-internal one gets a rule" ||
+  [ "$(echo "$rules" | grep -c ' drop comment "fence:[0-9a-f]\{16\}"$')" = 1 ] && check ok "the rule file names each network by ID, and only the non-internal one gets a rule" ||
   check fail "the rule file names each network by ID ($(echo "$rules" | grep -E '^# network|drop' | tr '\n' ';'))"
 in_host 'nft list table inet trioditis_fence >/dev/null' && in_host 'grep -qxF "include \"/etc/nftables.d/trioditis-fence.nft\"" /etc/nftables.conf' &&
   check ok "the table is loaded, and the boot configuration includes it" || check fail "the table is loaded, and the boot configuration includes it"
 case "$(probe fp_default "$outside_ip")" in ok*) check fail "fenced, the outside address gets nowhere" ;; *) check ok "fenced, the outside address gets nowhere" ;; esac
 case "$(probe fp_default "$proxy_ip")" in ok*) check ok "while a whole HTTPS exchange with the proxy completes" ;; *) check fail "while a whole HTTPS exchange with the proxy completes" ;; esac
 [ "$(within)" = up ] && check ok "and traffic within the network still flows" || check fail "and traffic within the network still flows"
+[ "$(inbound)" = up ] && check ok "and requests from outside to its published port still get their answers" ||
+  check fail "and requests from outside to its published port still get their answers"
+before=$(echoes)
+sleep 4
+[ "$(echoes)" = "$before" ] && check ok "while the connection it had opened to the outside before the fence carries nothing more" ||
+  check fail "while the connection it had opened to the outside before the fence carries nothing more ($before -> $(echoes))"
 in_host "cd /srv/c && deploy/trioditis fence --check --outside $outside_ip:443" >/dev/null 2>&1 && check ok "fence --check passes" ||
   check fail "fence --check passes ($(in_host "cd /srv/c && deploy/trioditis fence --check --outside $outside_ip:443" 2>&1 | tr '\n' ';'))"
 in_host "cd /srv/c && deploy/trioditis fence --check" >/dev/null 2>&1; [ $? != 0 ] || true
@@ -100,6 +121,23 @@ in_host "cd /srv/c && deploy/trioditis fence --check --outside $outside_ip:443" 
   check fail "fence --check fails when a network of the project isn't fenced" || check ok "fence --check fails when a network of the project isn't fenced"
 in_host "cd /srv/c && deploy/trioditis fence --allow $proxy_ip:443 >/dev/null 2>&1 && deploy/trioditis fence --check --outside $outside_ip:443" >/dev/null 2>&1 &&
   check ok "and passes once fence is run again" || check fail "and passes once fence is run again"
+# A hold that's active, but with a bridge container running anyway: fence --check fails and
+# leaves it there (it reports a breach, never hides one).
+in_host "docker run -d --name fp-bridge --network fp_default --label com.docker.compose.project=fp \
+  --label com.docker.compose.service=bridge-whatsapp --entrypoint sleep '$tool' 3600 >/dev/null"
+in_host "cd /srv/c && deploy/trioditis fence --check --outside $outside_ip:443" >/dev/null 2>&1 &&
+  check fail "with a bridge container running under the hold, fence --check fails" ||
+  { [ -n "$(in_host 'docker ps -q --filter name=^fp-bridge$')" ] && check ok "with a bridge container running under the hold, fence --check fails, and leaves it to be seen" ||
+    check fail "with a bridge container running under the hold, fence --check fails, and leaves it to be seen"; }
+in_host 'docker rm -f fp-bridge >/dev/null'
+
+# A fence whose rule file was written but never loaded (cut off between the two): the table that's
+# loaded is the older one, and fence --check says so.
+in_host "sed -i 's/fence:[0-9a-f]*/fence:0000000000000000/; s/^# id=.*/# id=0000000000000000/' /etc/nftables.d/trioditis-fence.nft"
+in_host "cd /srv/c && deploy/trioditis fence --check --outside $outside_ip:443" >/dev/null 2>&1 &&
+  check fail "a rule file that isn't the table loaded fails fence --check" || check ok "a rule file that isn't the table loaded fails fence --check"
+in_host "cd /srv/c && deploy/trioditis fence --allow $proxy_ip:443" >/dev/null 2>&1
+
 # A fence cut off after it took the restart policies away but before it wrote the hold: no hold,
 # a bridge container stopped (as after a reboot). fence --check fails; fence run again completes it.
 in_host "mv /srv/c/deploy/.bridge-hold /srv/c/deploy/.bridge-hold.saved && docker run -d --name fp-bridge --network fp_default \
@@ -123,8 +161,11 @@ case "$(probe fp_default "$outside_ip")" in ok*) check ok "and the outside addre
 in_host "cd /srv/d && deploy/trioditis fence --all-bridges --allow $proxy_ip:443" >/dev/null 2>&1 &&
   check fail "--all-bridges is refused while another project's containers exist" ||
   check ok "--all-bridges is refused while another project's containers exist"
+in_host "docker run -d --name loner --entrypoint sleep '$tool' 3600 >/dev/null"
 in_host "cd /srv/d && deploy/trioditis fence --all-bridges --also fp --allow $proxy_ip:443" >/dev/null 2>&1 &&
-  check ok "and goes ahead with --also naming it" || check fail "and goes ahead with --also naming it"
+  check fail "a container with no project counts too" || check ok "a container with no project counts too"
+in_host "cd /srv/d && deploy/trioditis fence --all-bridges --also fp --also '(no project)' --allow $proxy_ip:443" >/dev/null 2>&1 &&
+  check ok "and goes ahead with --also naming each" || check fail "and goes ahead with --also naming each"
 in_host 'grep -qx state=active /srv/d/deploy/.bridge-hold' && check ok "with no install, the hold is written" || check fail "with no install, the hold is written"
 in_host 'docker network create later >/dev/null'
 case "$(probe later "$outside_ip")" in ok*) check fail "a network made afterwards is fenced from birth" ;; *) check ok "a network made afterwards is fenced from birth" ;; esac
