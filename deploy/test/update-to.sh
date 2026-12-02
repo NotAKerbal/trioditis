@@ -119,6 +119,23 @@ trioditis update --to "$b" --backup-dir "$backups" >"$root/out" 2>&1 && check fa
   check fail "A is started again ($(cat "$root/install.log" 2>/dev/null); $(ls -a "$root/deploy" | tr '\n' ' '))"
 rmdir "$root/deploy/.last-backup"
 
+# The backup's record (deploy/.last-backup) can't be flushed to disk: the update never records the
+# backup, starts the version installed again, and clears the marker.
+reset
+mkdir -p "$root/nosync"
+{
+  echo '#!/bin/sh'
+  # Only inside the update's backup step (which alone runs with TRIODITIS_UPDATE_BACKUP=1).
+  echo "[ \"\${TRIODITIS_UPDATE_BACKUP:-}\" != 1 ] || for a; do [ \"\$a\" != \"$root/deploy\" ] || exit 1; done"
+  echo 'PATH=/usr/bin:/bin exec sync "$@"'
+} >"$root/nosync/sync"
+chmod +x "$root/nosync/sync"
+PATH="$root/nosync:$PATH" trioditis update --to "$b" --backup-dir "$backups" >"$root/out" 2>&1 &&
+  check fail "an update whose backup record can't be flushed fails" ||
+  { [ ! -e "$root/deploy/.update" ] && [ "$(git_ rev-parse HEAD)" = "$a" ] && [ "$(cat "$root/install.log")" = "--no-setup-link" ] &&
+    check ok "an update whose backup record can't be flushed fails, never records it, and starts the version installed" ||
+    check fail "an update whose backup record can't be flushed ($(tail -1 "$root/out"))"; }
+
 # An install that fails, then --resume.
 reset
 touch "$root/install.fail"

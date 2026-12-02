@@ -391,8 +391,10 @@ fi
 # A backup run by hand goes as it always has: it makes no flush of its own, and paths with a
 # newline in them are taken as before. An update's own backup (TRIODITIS_UPDATE_BACKUP=1, which
 # deploy/install/update.sh sets) is flushed, files then filesystem (sync -f through a file, never
-# opening a directory), and so is deploy/.last-backup, before it counts; either failing fails it
-# with deploy/.last-backup unchanged; and a path with a newline in it, as given or where it leads,
+# opening a directory), and so is deploy/.last-backup, before it counts. A failed flush of the
+# files fails it with deploy/.last-backup unchanged; a failed flush of deploy/ after
+# .last-backup's rename fails it too (the record may already be the new one, and
+# deploy/test/update-to.sh checks the update then never records the backup); and a path with a newline in it, as given or where it leads,
 # is refused. A stub sync, first on PATH, records its calls, refuses to open any directory under
 # the backups (as a disk whose directories can't be read would), fails sync -f with
 # STUB_SYNCFS_FAIL, and fails to flush deploy/ with STUB_DEPLOY_SYNC_FAIL.
@@ -412,8 +414,8 @@ spaced="$backups/My Backups/one more"
 : >"$root/sync.log"
 if PATH="$root/syncstub:$PATH" trioditis backup "$spaced" >"$root/spaced.out" 2>&1; then
   published=$(published_in "$root/spaced.out")
-  [ -d "$published" ] && [ "$(last_path)" = "$published" ] && ! grep -q -- '^-f ' "$root/sync.log" &&
-    check ok "a backup by hand into new nested directories with spaces works as before, making no flush of its own" ||
+  [ -d "$published" ] && [ "$(last_path)" = "$published" ] && [ ! -s "$root/sync.log" ] &&
+    check ok "a backup by hand into new nested directories with spaces works as before, with no sync call at all" ||
     check fail "a backup by hand into new nested directories with spaces ($(tr '\n' ';' <"$root/sync.log"))"
 else
   check fail "a backup by hand into new nested directories with spaces succeeds ($(tail -2 "$root/spaced.out"))"
@@ -435,9 +437,12 @@ PATH="$root/syncstub:$PATH" STUB_SYNCFS_FAIL=1 TRIODITIS_UPDATE_BACKUP=1 triodit
     check fail "an update's backup whose flush fails leaves deploy/.last-backup alone"; }
 PATH="$root/syncstub:$PATH" STUB_DEPLOY_SYNC_FAIL=1 TRIODITIS_UPDATE_BACKUP=1 trioditis backup "$backups/record fails" >/dev/null 2>&1 &&
   check fail "an update's backup whose record can't be flushed fails" ||
-  check ok "an update's backup whose record can't be flushed fails"
+  check ok "an update's backup whose record can't be flushed (after its rename) fails"
+# A backup by hand calls no sync at all (one could hang on a stalled network mount while the
+# server is stopped).
+: >"$root/sync.log"
 if PATH="$root/syncstub:$PATH" STUB_SYNCFS_FAIL=1 trioditis backup "$backups/flush fails/x" >"$root/flush.out" 2>&1; then
-  [ "$(last_path)" = "$(published_in "$root/flush.out")" ] && check ok "a backup by hand doesn't depend on a flush at all" ||
+  [ "$(last_path)" = "$(published_in "$root/flush.out")" ] && [ ! -s "$root/sync.log" ] && check ok "a backup by hand doesn't depend on a flush at all" ||
     check fail "a backup by hand doesn't depend on a flush at all"
 else
   check fail "a backup by hand doesn't depend on a flush at all ($(tail -1 "$root/flush.out"))"
