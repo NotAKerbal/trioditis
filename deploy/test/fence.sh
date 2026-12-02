@@ -131,6 +131,13 @@ in_host "cd /srv/c && deploy/trioditis fence --check --outside $outside_ip:443" 
     check fail "with a bridge container running under the hold, fence --check fails, and leaves it to be seen"; }
 in_host 'docker rm -f fp-bridge >/dev/null'
 
+# A rule changed in place in the loaded table (a drop made an accept), its ID and the number of
+# rules kept: fence --check fails.
+in_host "nft list table inet trioditis_fence | sed 's/ drop comment/ accept comment/' >/tmp/tampered && nft delete table inet trioditis_fence && nft -f /tmp/tampered"
+in_host "cd /srv/c && deploy/trioditis fence --check --outside $outside_ip:443" >/dev/null 2>&1 &&
+  check fail "a table changed in place fails fence --check" || check ok "a table changed in place fails fence --check"
+in_host "cd /srv/c && deploy/trioditis fence --allow $proxy_ip:443" >/dev/null 2>&1
+
 # A fence whose rule file was written but never loaded (cut off between the two): the table that's
 # loaded is the older one, and fence --check says so.
 in_host "sed -i 's/fence:[0-9a-f]*/fence:0000000000000000/; s/^# id=.*/# id=0000000000000000/' /etc/nftables.d/trioditis-fence.nft"
@@ -152,7 +159,8 @@ in_host 'rm -f /srv/c/deploy/.bridge-hold.saved'
 # Removal: the table, the rule file and the boot line go; the hold stays.
 in_host "cd /srv/c && deploy/trioditis fence --remove" >/dev/null 2>&1
 ! in_host 'nft list table inet trioditis_fence >/dev/null 2>&1' && ! in_host 'test -e /etc/nftables.d/trioditis-fence.nft' &&
-  ! in_host 'grep -q trioditis-fence /etc/nftables.conf' && in_host 'grep -qx state=active /srv/c/deploy/.bridge-hold' &&
+  ! in_host 'grep -q trioditis-fence /etc/nftables.conf' && ! in_host 'test -e /etc/nftables.d/trioditis-fence.nft.loaded' &&
+  in_host 'grep -qx state=active /srv/c/deploy/.bridge-hold' &&
   check ok "fence --remove takes the table, rule file and boot line away, and keeps the hold" ||
   check fail "fence --remove takes the table, rule file and boot line away, and keeps the hold"
 case "$(probe fp_default "$outside_ip")" in ok*) check ok "and the outside address answers again" ;; *) check fail "and the outside address answers again" ;; esac

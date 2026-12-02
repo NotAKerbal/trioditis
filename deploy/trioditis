@@ -663,6 +663,7 @@ case "${1:-}" in
     expect_value=''
     for option in "$@"; do
       if [ -n "$expect_value" ]; then
+        case "$option" in -*) echo "$expect_value needs a value (not $option)." >&2 && exit 2 ;; esac
         expect_value=''
         continue
       fi
@@ -683,6 +684,17 @@ case "${1:-}" in
     [ -z "$target_project" ] || printf '%s\n' "$target_project" | grep -qxE '[a-z0-9][a-z0-9_-]*' ||
       { echo "--project takes a Compose project name: lowercase letters, digits, - and _." >&2; exit 2; }
     refuse() { echo "$*" >&2; echo "Nothing was changed." >&2; exit 1; }
+    # foreign_volumes: every volume this bundle defines (compose.yml's top-level volumes, so any the
+    # installer could mount, whichever profiles it enables) that exists under this project's name
+    # but isn't this project's of that kind by its labels. A restore onto a checkout with no install,
+    # or into another project, leaves such a volume alone and stops.
+    foreign_volumes() {
+      for kind in $(sed -n '/^volumes:/,$p' "$here/compose/compose.yml" | sed -n 's/^  \([A-Za-z0-9][A-Za-z0-9_.-]*\):.*/\1/p'); do
+        docker volume inspect "${project}_$kind" >/dev/null 2>&1 || continue
+        [ "$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}/{{index .Labels "com.docker.compose.volume"}}' "${project}_$kind")" = \
+          "$project/$kind" ] || printf '%s ' "${project}_$kind"
+      done
+    }
     # A restore with no install that was cut off after it wrote deploy/.env (its marker says it
     # was one with no install, and names the RESTORE_ID that file has) is still that restore:
     # run again with its key file, it carries on as one with no install, the file being its own.
@@ -708,6 +720,13 @@ case "${1:-}" in
       if [ -n "$resume_backup" ] && [ "$(sed -n 's/^backup_id=//p' "$here/.restore-settle")" = "$resume_backup" ] &&
         [ -n "$resume_project" ] && [ "$resume_project" = "${target_project:-$(sed -n 's/^project=//p' "$source/backup.info" 2>/dev/null | head -1)}" ]; then
         echo "The data and settings are already this backup's (a restore cut off before): starting the restored server."
+        project=$resume_project
+        foreign=$(foreign_volumes)
+        [ -z "$foreign" ] || refuse "Volumes of project $project's names on this Docker aren't its own (by their labels), so the server wasn't started: $foreign"
+        if [ "$hold_bridges" = 1 ]; then
+          hold_activate || refuse "Couldn't hold the bridges (deploy/.bridge-hold), so the server wasn't started."
+          echo "The bridges are held: none is created or started until deploy/trioditis start-bridges."
+        fi
         "$here/install/install.sh" --no-setup-link "$@" ||
           { echo "The server didn't start (above). Fix the cause and run this again, or deploy/install/install.sh." >&2; exit 1; }
         [ ! -e "$here/.restore-settle" ] && ! grep -q '^RESTORE_PENDING=' "$env_file" ||
@@ -919,6 +938,10 @@ since=$(date +%s)" || refuse "Couldn't write deploy/.bridge-hold."
         fi
       fi
     done
+    if [ "$fresh" = 1 ] || [ "$backup_project" != "$project" ]; then
+      foreign=$(foreign_volumes)
+      [ -z "$foreign" ] || refuse "Volumes of project $project's names on this Docker aren't its own (by their labels), so nothing was restored: $foreign"
+    fi
     # shellcheck disable=SC2016 # expanded in the container
     stray=$( { stream "$source_dir"; echo "$?" >"$work/read"; } |
       docker run --rm -i --sig-proxy=false --log-driver none -e VOLUMES="$volumes" -e MANIFEST="$manifest" \

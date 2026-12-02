@@ -14,8 +14,9 @@
 # /etc/nftables.d/trioditis-fence.nft), loads it, and has the host's nftables service load it at
 # boot (an include line in /etc/nftables.conf, and the service enabled where systemd runs). Its
 # forward chain drops every packet that comes in from a fenced bridge and leaves by another
-# interface, except replies on connections that came in (ct established,related) and every packet
-# of a TCP connection to the one allowed address and port: the proxy, through which the backend
+# interface, except replies on connections that came in (ct direction reply: a connection the
+# server opened itself, even before the fence, is cut) and every packet of a TCP connection to the
+# one allowed address and port: the proxy, through which the backend
 # fetches its sign-in keys. Traffic within a bridge (container to container) is untouched.
 #
 # Which bridges: by default, every network of the project (by its Compose label) and those
@@ -180,6 +181,8 @@ since=$(date +%s)" || die "Couldn't write deploy/.bridge-hold."
   text=$(rules "$allow" "$mode" "$id")
   marker_write "$rules_file" "$text" || die "Couldn't write $rules_file."
   nft -f "$rules_file" || die "nftables refused the fence ($rules_file, above)."
+  # The table as nftables holds it now, which fence --check compares the live one with.
+  marker_write "$rules_file.loaded" "$(nft list table inet "$table")" || die "Couldn't record the loaded fence."
   boot_load "$boot_conf" "$rules_file"
   say "Fenced: only $allow is reachable from $([ "$mode" = all-bridges ] && echo 'every Docker bridge' || echo "project ${project}'s networks"). Check it with deploy/trioditis fence --check."
 }
@@ -215,9 +218,11 @@ check() {
   if live=$(nft list table inet "$table" 2>/dev/null); then
     want=$(grep -c "comment \"fence:$id\"" "$rules_file" || true)
     have=$(printf '%s\n' "$live" | grep -c "comment \"fence:$id\"" || true)
-    [ -n "$id" ] && [ "$want" -gt 0 ] && [ "$have" = "$want" ] &&
-      printf '%s\n' "$live" | grep -q 'hook forward priority' ||
-      problems+=("The fence's table that's loaded isn't the one in $rules_file: run fence again.")
+    # Every rule, with its ID, and the whole table exactly as fence loaded it: a rule changed in
+    # place (a drop made an accept) differs from what was recorded.
+    [ -n "$id" ] && [ "$want" -gt 0 ] && [ "$have" = "$want" ] && [ -f "$rules_file.loaded" ] &&
+      [ "$live" = "$(cat "$rules_file.loaded")" ] ||
+      problems+=("The fence's table that's loaded isn't the one fence wrote to $rules_file: run fence again.")
   else
     problems+=("The fence's table (inet $table) isn't loaded.")
   fi
@@ -253,7 +258,7 @@ check() {
 
 remove() {
   nft delete table inet "$table" 2>/dev/null || true
-  rm -f "$rules_file"
+  rm -f "$rules_file" "$rules_file.loaded"
   if [ -f "$boot_conf" ]; then
     local include="include \"$rules_file\"" tmp
     if grep -qxF "$include" "$boot_conf"; then

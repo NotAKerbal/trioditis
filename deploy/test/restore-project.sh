@@ -96,7 +96,8 @@ run second_trioditis restore --yes --keys "$backups/keys" --project "$other" "$b
   check fail "restore refuses --prepare-only after -- ($(tail -1 "$root/out"))"
 
 # Refused before anything changes: installer help, or an option the installer doesn't take.
-for extra in --help "--bogus" "--public-url"; do
+for extra in --help "--bogus" "--public-url" "--public-url --no-updater"; do
+  # shellcheck disable=SC2086 # the options' words
   run second_trioditis restore --yes --keys "$backups/keys" --project "$other" "$b1" -- $extra
   [ "$status" = 2 ] && [ ! -e "$second/c/deploy/.env" ] && [ -z "$(docker volume ls -q --filter "label=com.docker.compose.project=$other")" ] &&
     check ok "restore refuses $extra after --, before anything changes" || check fail "restore refuses $extra after -- ($(tail -1 "$root/out"))"
@@ -150,6 +151,13 @@ run second_trioditis restore --yes --project "$other" --recovery-dir "$backups" 
   check ok "a volume of the target's name that's another project's (by its labels) is refused, untouched" ||
   check fail "a volume of the target's name that's another project's is refused, untouched ($(tail -2 "$root/out"))"
 docker volume rm -f "${other}_caddy-data" >/dev/null
+# One the backup doesn't hold at all (Telegram's, which an install with Telegram on would mount),
+# under B's name but another project's.
+docker volume create --label com.docker.compose.project=intruder --label com.docker.compose.volume=bridge-telegram "${other}_bridge-telegram" >/dev/null
+run second_trioditis restore --yes --project "$other" --recovery-dir "$backups" "$b2"
+[ "$status" != 0 ] && grep -q "${other}_bridge-telegram" "$root/out" && check ok "any volume of the bundle under the target's name that's another project's is refused" ||
+  check fail "any volume of the bundle under the target's name that's another project's is refused ($(tail -2 "$root/out"))"
+docker volume rm -f "${other}_bridge-telegram" >/dev/null
 # A kind of volume this bundle doesn't have (archive_postgres would make B_archive_postgres).
 make_volume archive_postgres
 trioditis backup "$backups" >"$root/out"
@@ -194,8 +202,10 @@ third_project="${project}y"
 touch "$third/c/fail-after-postgres"
 run "$third/c/deploy/trioditis" restore --yes --keys "$backups/keys" --project "$third_project" "$b1" -- --no-updater
 first_status=$status
-run "$third/c/deploy/trioditis" restore --yes --keys "$backups/keys" --project "$third_project" "$b1" -- --no-updater
+# Run again, now holding the bridges: the hold is in place before the installer runs.
+run "$third/c/deploy/trioditis" restore --yes --keys "$backups/keys" --project "$third_project" --hold-bridges "$b1" -- --no-updater
 [ "$first_status" != 0 ] && [ "$status" = 0 ] && [ "$(wc -l <"$third/c/installs")" = 2 ] && [ ! -e "$third/c/deploy/.restore-settle" ] &&
+  [ "$(tail -1 "$third/c/installs")" = "--no-setup-link --no-updater held=active bridges=0" ] &&
   [ "$(contents "$third_project")" = "$as_backed_up" ] &&
   check ok "a restore cut off after its installer started Postgres finishes when run again, by running only the installer" ||
   check fail "a restore cut off after its installer started Postgres finishes when run again ($(tail -2 "$root/out"))"
