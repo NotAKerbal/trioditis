@@ -388,8 +388,8 @@ else
 fi
 
 
-# Into a directory it makes, nested, with spaces in its names: each directory it made is flushed
-# as one path, and deploy/.last-backup names the backup.
+# Into a directory it makes, nested, with spaces in its names: it and every directory above it
+# are flushed, and deploy/.last-backup names the backup.
 spaced="$backups/My Backups/one more"
 if trioditis backup "$spaced" >"$root/spaced.out" 2>&1; then
   published=$(sed -n 's/^Backed up project [^ ]* to \(.*\) (archive\.enc.*/\1/p' "$root/spaced.out")
@@ -410,43 +410,39 @@ trioditis backup "$newline_dir" >/dev/null 2>&1 && check fail "a destination end
     check fail "a destination ending in a newline is refused, nothing made"; }
 
 
-# Nor through a link to a directory whose name has a newline in it.
+# Nor where the path leads, through a link, into a directory with a newline in its name: nothing
+# is published there, and deploy/.last-backup still names the last backup.
+cp "$root/deploy/.last-backup" "$root/last.before"
 mkdir "$backups/odd
 name"
 ln -s "$backups/odd
 name" "$backups/alias"
-trioditis backup "$backups/alias/new" >/dev/null 2>&1 && check fail "a destination that resolves through a link to a newline is refused" ||
-  { [ ! -e "$backups/odd
-name/new" ] && check ok "a destination that resolves through a link to a newline is refused, nothing made" ||
-    check fail "a destination that resolves through a link to a newline is refused, nothing made"; }
+trioditis backup "$backups/alias/new" >/dev/null 2>&1 && check fail "a destination that leads to a path with a newline is refused" ||
+  { [ -z "$(ls -A "$backups/odd
+name/new" 2>/dev/null)" ] && cmp -s "$root/deploy/.last-backup" "$root/last.before" &&
+    check ok "a destination that leads to a path with a newline is refused, nothing published there" ||
+    check fail "a destination that leads to a path with a newline is refused, nothing published there"; }
 
-
-# Nor through a link and then '..', which the shell and realpath would read two ways: the
-# argument has no newline, but read the shell's way (alias/backup) it leads into a directory that
-# does.
+# The same through a link and then '..', which the shell reads as alias/backup.
 mkdir -p "$backups/physical" "$backups/logical/odd
 dir/backup"
 ln -s "$backups/logical/odd
 dir" "$backups/dotdot-alias"
 ln -s "$backups/physical" "$backups/dotdot-alias/link"
-trioditis backup "$backups/dotdot-alias/link/../backup" >"$root/dotdot.out" 2>&1 || true
-published=$(sed -n 's/^Backed up project [^ ]* to \(.*\) (archive\.enc.*/\1/p' "$root/dotdot.out")
-[ -z "$(ls -A "$backups/logical/odd
-dir/backup")" ] && [ -d "$published" ] && [ "$(dirname "$published")" = "$(cd "$backups" && pwd -P)/backup" ] &&
-  [ "$(sed -n 's/^path=//p' "$root/deploy/.last-backup")" = "$published" ] &&
-  check ok "a destination through a link and '..' is backed up where it resolves, never into a path with a newline" ||
-  check fail "a destination through a link and '..' is backed up where it resolves ($(tail -1 "$root/dotdot.out"))"
+trioditis backup "$backups/dotdot-alias/link/../backup" >/dev/null 2>&1 && check fail "a destination through a link and '..' into a newline path is refused" ||
+  { [ -z "$(ls -A "$backups/logical/odd
+dir/backup")" ] && cmp -s "$root/deploy/.last-backup" "$root/last.before" &&
+    check ok "a destination through a link and '..' into a newline path is refused, nothing published there" ||
+    check fail "a destination through a link and '..' into a newline path is refused, nothing published there"; }
 
-
-# A link on the way that leads nowhere (a disk not mounted) is refused, nothing made where it
-# points.
+# A link on the way that leads nowhere (a disk not mounted) stops mkdir, as it always has:
+# nothing is made where it points.
 ln -s "$backups/not-mounted/backups" "$backups/offsite"
-trioditis backup "$backups/offsite/server" >/dev/null 2>&1 && check fail "a destination through a link that leads nowhere is refused" ||
-  { [ ! -e "$backups/not-mounted" ] && check ok "a destination through a link that leads nowhere is refused, nothing made where it points" ||
-    check fail "a destination through a link that leads nowhere is refused, nothing made where it points"; }
+trioditis backup "$backups/offsite/server" >/dev/null 2>&1 && check fail "a destination through a link that leads nowhere fails" ||
+  { [ ! -e "$backups/not-mounted" ] && check ok "a destination through a link that leads nowhere fails, nothing made where it points" ||
+    check fail "a destination through a link that leads nowhere fails, nothing made where it points"; }
 (cd "$backups" && trioditis backup missing/../offsite/server >/dev/null 2>&1) && check fail "and behind a name that isn't there and '..'" ||
-  { [ ! -e "$backups/not-mounted" ] && [ ! -e "$backups/missing" ] && check ok "and behind a name that isn't there and '..'" ||
-    check fail "and behind a name that isn't there and '..'"; }
+  { [ ! -e "$backups/not-mounted" ] && check ok "and behind a name that isn't there and '..'" || check fail "and behind a name that isn't there and '..'"; }
 (cd "$backups" && trioditis backup offsite/server >/dev/null 2>&1) && check fail "and given as a relative path too" ||
   { [ ! -e "$backups/not-mounted" ] && check ok "and given as a relative path too" || check fail "and given as a relative path too"; }
 

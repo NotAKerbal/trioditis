@@ -335,69 +335,21 @@ case "${1:-}" in
     outside() {
       case "$1/" in "$checkout_dir"/*) echo "Back up outside the checkout: image builds copy it." >&2; exit 2 ;; esac
     }
-    # The directories made for it are listed one per line below, so a path with a newline in it
-    # (anywhere, the end included, which command substitution would drop) is refused before
-    # anything is made.
+    # As it always has: the destination as given, resolved and checked, made, and entered. Its
+    # path goes into deploy/.last-backup as one line, so one with a newline in it, as given or
+    # where it leads, is refused.
     case "$2" in *'
 '*) echo "The backup directory's path has a newline in it; pick another." >&2; exit 2 ;; esac
-    # The destination resolved the way mkdir will walk it, one name at a time from where it starts
-    # (/, or here): '..' goes to the parent of where the walk has got to, and each link on the way
-    # is followed to what it points at, which must be there. A link that leads nowhere (a disk not
-    # mounted, say) is refused, rather than followed to make its target on whatever filesystem
-    # holds that path.
-    case "$2" in /*) planned=/ ;; *) planned=$(pwd -P) ;; esac
-    set -f
-    old_ifs=$IFS
-    IFS=/
-    for part in $2; do
-      IFS=$old_ifs
-      case "$part" in
-        '' | .) ;;
-        ..)
-          planned=${planned%/*}
-          [ -n "$planned" ] || planned=/
-          ;;
-        *)
-          next=${planned%/}/$part
-          if [ -L "$next" ]; then
-            [ -e "$next" ] ||
-              { echo "$next is a link to something that isn't there (a disk not mounted?), so nothing was backed up." >&2; exit 2; }
-            next=$(realpath -e -- "$next" && echo x) || { echo "Can't resolve $next." >&2; exit 2; }
-            next=${next%x}
-            next=${next%'
-'}
-          fi
-          planned=$next
-          ;;
-      esac
-      IFS=/
-    done
-    IFS=$old_ifs
-    set +f
-    # Where it ends up must have no newline in it (the directories made are listed one per line).
-    case "$planned" in *'
-'*) echo "The backup directory resolves to a path with a newline in it; pick another." >&2; exit 2 ;; esac
+    planned=$(realpath -m -- "$2") || { echo "Can't resolve $2." >&2; exit 2; }
     outside "$planned"
-    # The directories mkdir is about to make, deepest first, and the one that already holds them:
-    # each is flushed once the backup is in place, so all of the path to it survives a power cut.
-    # One per line, each synced as one argument (a name may hold spaces).
-    made_dirs=''
-    walk=$planned
-    while [ ! -d "$walk" ] && [ "$walk" != / ]; do
-      made_dirs="$made_dirs$walk
-"
-      walk=$(dirname "$walk")
-    done
-    made_dirs="$made_dirs$walk"
-    # Made and entered by the path checked above (physical, with no newline in it), never by the
-    # argument, whose '..' after a link the shell would read another way; and the directory it
-    # ends up in must be that path.
-    mkdir -p -- "$planned"
-    dir=$(cd -P -- "$planned" && pwd -P && echo x) || { echo "Can't enter $planned." >&2; exit 1; }
+    mkdir -p "$2"
+    # With a newline it ends in kept (command substitution would drop it).
+    dir=$(cd "$2" && pwd -P && echo x)
     dir=${dir%x}
     dir=${dir%'
 '}
-    [ "$dir" = "$planned" ] || { echo "The backup directory $planned isn't where it resolved to; pick another." >&2; exit 2; }
+    case "$dir" in *'
+'* | '') echo "The backup directory leads to a path with a newline in it (or nowhere); pick another." >&2; exit 2 ;; esac
     outside "$dir"
     # The settings in the clear, and the keys' values the last check looks for, stay in memory,
     # beside the snapshot ($plain, made above).
@@ -641,13 +593,16 @@ case "${1:-}" in
     # On disk before it's reported, so a caller that records it (update --to) and then changes the
     # data never holds a record of a backup a power cut took away: the files, then the directories
     # that name them.
+    # The directory and every one above it, so any mkdir made for it are reachable too.
     flushed=1
-    sync "$name/archive.enc" "$name/secrets.env.enc" "$name/backup.info" "$name" "$dir" || flushed=0
-    while IFS= read -r made_dir; do
-      [ -z "$made_dir" ] || sync "$made_dir" || flushed=0
-    done <<EOF_DIRS
-$made_dirs
-EOF_DIRS
+    sync "$name/archive.enc" "$name/secrets.env.enc" "$name/backup.info" "$name" || flushed=0
+    ancestor=$dir
+    while :; do
+      sync "$ancestor" || flushed=0
+      [ "$ancestor" != / ] || break
+      ancestor=${ancestor%/*}
+      [ -n "$ancestor" ] || ancestor=/
+    done
     [ "$flushed" = 1 ] || { echo "Couldn't flush the backup to disk in $dir." >&2; exit 1; }
     # The last backup of this install, for the installer: an upgrade that changes the database
     # images wants one made at the version it upgrades from. Written whole and flushed

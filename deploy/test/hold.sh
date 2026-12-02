@@ -179,7 +179,7 @@ done
 out=$(STUB_JWKS='{"keys":[{"kty":"OKP",}]}
 200' TRIODITIS_JWKS_TRIES=2 stubbed jwks-check 2>&1) && check fail "jwks-check fails on JSON that doesn't parse" ||
   check ok "jwks-check fails on JSON that doesn't parse"
-out=$(STUB_JWKS='{"keys":[{}]}
+out=$(STUB_JWKS='{"keys":[{"kty":"RSA","kid":"no-material"}]}
 200' TRIODITIS_JWKS_TRIES=2 stubbed jwks-check 2>&1) && check fail "jwks-check fails on a key with no key material" ||
   check ok "jwks-check fails on a key with no key material"
 echo "$out" | grep -q '"keys"' && check fail "jwks-check prints only the status" || check ok "jwks-check prints only the status"
