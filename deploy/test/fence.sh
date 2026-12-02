@@ -131,9 +131,14 @@ in_host "cd /srv/c && deploy/trioditis fence --check --outside $outside_ip:443" 
     check fail "with a bridge container running under the hold, fence --check fails, and leaves it to be seen"; }
 in_host 'docker rm -f fp-bridge >/dev/null'
 
-# A rule changed in place in the loaded table (a drop made an accept), its ID and the number of
-# rules kept: fence --check fails.
-in_host "nft list table inet trioditis_fence | sed 's/ drop comment/ accept comment/' >/tmp/tampered && nft delete table inet trioditis_fence && nft -f /tmp/tampered"
+# A rule changed in place in the loaded table, its ID and the number of rules kept: it now lets
+# the echo server's port out, while outside HTTPS stays blocked and the proxy reachable (so the
+# probes alone wouldn't notice). fence --check fails.
+in_host "nft list table inet trioditis_fence | sed 's/ drop comment/ tcp dport != 9000 drop comment/' >/tmp/tampered && nft delete table inet trioditis_fence && nft -f /tmp/tampered"
+opened=$(in_host "docker run --rm --network fp_default --entrypoint sh '$tool' -c 'echo through | nc -w 3 $echo_ip 9000'" 2>/dev/null)
+case "$(probe fp_default "$outside_ip")" in ok*) outside_open=yes ;; *) outside_open=no ;; esac
+[ "$opened" = through ] && [ "$outside_open" = no ] && check ok "(the changed table lets the echo port out, and still blocks outside HTTPS)" ||
+  check fail "(the changed table lets the echo port out, and still blocks outside HTTPS: $opened, $outside_open)"
 in_host "cd /srv/c && deploy/trioditis fence --check --outside $outside_ip:443" >/dev/null 2>&1 &&
   check fail "a table changed in place fails fence --check" || check ok "a table changed in place fails fence --check"
 in_host "cd /srv/c && deploy/trioditis fence --allow $proxy_ip:443" >/dev/null 2>&1

@@ -120,3 +120,19 @@ hold_check() {
 }
 
 update_file() { printf '%s/.update' "$here"; }
+
+# claim_volumes: every volume the bundle defines (compose.yml's top-level volumes, whichever
+# profiles are on) made this project's: one not there yet is made now with its labels, and one
+# that is must have them. Fails, printing which, on the first that's another project's. For an
+# install that keeps them its own (INSTALL_OWN_VOLUMES=1: install.sh).
+claim_volumes() {
+  for claim_kind in $(sed -n '/^volumes:/,$p' "$here/compose/compose.yml" | sed -n 's/^  \([A-Za-z0-9][A-Za-z0-9_.-]*\):.*/\1/p'); do
+    claim_volume="${project}_$claim_kind"
+    docker volume inspect "$claim_volume" >/dev/null 2>&1 ||
+      docker volume create --label "com.docker.compose.project=$project" --label "com.docker.compose.volume=$claim_kind" "$claim_volume" >/dev/null ||
+      { echo "Couldn't make the volume $claim_volume."; return 1; }
+    [ "$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}/{{index .Labels "com.docker.compose.volume"}}' "$claim_volume")" = \
+      "$project/$claim_kind" ] ||
+      { echo "The volume $claim_volume on this Docker isn't project $project's $claim_kind volume (by its labels)."; return 1; }
+  done
+}

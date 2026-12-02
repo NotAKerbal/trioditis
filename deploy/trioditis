@@ -1122,7 +1122,14 @@ since=$(date +%s)" || refuse "Couldn't write deploy/.bridge-hold."
     if [ "$fresh" = 1 ]; then keys_from=$key_file_text; else keys_from=$env_text; fi
     # RESTORE_PENDING stays set, for the installer to clear once it has settled the sends.
     # The project is this one's: the backup's own, or the one --project names.
-    new_text=$(printf '%s\n' "$backup_env" | grep -vE "^($private_keys|RESTORE_PENDING|RESTORE_ID|COMPOSE_PROJECT_NAME)=" || true)
+    new_text=$(printf '%s\n' "$backup_env" | grep -vE "^($private_keys|RESTORE_PENDING|RESTORE_ID|COMPOSE_PROJECT_NAME|INSTALL_OWN_VOLUMES)=" || true)
+    # Onto a checkout with no install, or into another project, the installer keeps every volume
+    # of the bundle this project's (install.sh, INSTALL_OWN_VOLUMES), on every run after, the
+    # recovery's included.
+    if [ "$fresh" = 1 ] || [ "$backup_project" != "$project" ] || [ "$(value_in INSTALL_OWN_VOLUMES "$backup_env")" = 1 ]; then
+      new_text="$new_text
+INSTALL_OWN_VOLUMES=1"
+    fi
     new_text="$new_text
 COMPOSE_PROJECT_NAME=$project
 RESTORE_PENDING=$backup_at

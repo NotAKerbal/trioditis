@@ -117,8 +117,9 @@ run second_trioditis restore --yes --keys "$backups/keys" --project "$other" --h
 [ "$status" = 0 ] && [ "$(contents "$other")" = "$(echo "$as_backed_up" )" ] &&
   check ok "--project restores the backup into the other project's volumes" ||
   { check fail "--project restores the backup into the other project's volumes"; cat "$root/out" >&2; }
-[ "$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$second/c/deploy/.env")" = "$other" ] && check ok "deploy/.env names the new project" ||
-  check fail "deploy/.env names the new project"
+[ "$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$second/c/deploy/.env")" = "$other" ] && grep -qx INSTALL_OWN_VOLUMES=1 "$second/c/deploy/.env" &&
+  check ok "deploy/.env names the new project, and has the installer keep its volumes its own" ||
+  check fail "deploy/.env names the new project, and has the installer keep its volumes its own"
 [ "$(cat "$second/c/installs" 2>/dev/null)" = "--no-setup-link --public-url https://chat.example.com --edge-network apps-chat --trusted-proxies 192.168.1.5/32 held=active bridges=0" ] &&
   check ok "the installer gets the options after --, with the bridges held" ||
   check fail "the installer gets the options after --, with the bridges held ($(cat "$second/c/installs" 2>/dev/null))"
@@ -220,5 +221,22 @@ run "$third/c/deploy/trioditis" restore --yes --keys "$backups/keys" --project "
 docker ps -aq --filter "label=com.docker.compose.project=$third_project" | xargs -r docker rm -f >/dev/null
 docker volume ls -q --filter "label=com.docker.compose.project=$third_project" | xargs -r docker volume rm -f >/dev/null
 rm -rf "$third"
+# What the installer does for such an install before Compose starts anything (claim_volumes,
+# lifecycle.sh): every volume of the bundle not there yet is made with this project's labels, and
+# one of another project's under its name stops it, untouched.
+claim_project="${project}z"
+docker volume create --label com.docker.compose.project=intruder --label com.docker.compose.volume=bridge-telegram \
+  "${claim_project}_bridge-telegram" >/dev/null
+claim() { here="$root/deploy" project=$claim_project sh -c '. "$1"; claim_volumes' sh "$root/deploy/scripts/lifecycle.sh"; }
+out=$(claim) && check fail "claim_volumes stops on another project's volume" ||
+  { echo "$out" | grep -q "${claim_project}_bridge-telegram" && check ok "claim_volumes stops on another project's volume, naming it" ||
+    check fail "claim_volumes stops on another project's volume, naming it ($out)"; }
+docker volume rm -f "${claim_project}_bridge-telegram" >/dev/null
+claim >/dev/null && [ "$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}/{{index .Labels "com.docker.compose.volume"}}' "${claim_project}_bridge-telegram")" = "$claim_project/bridge-telegram" ] &&
+  [ "$(docker volume ls -q --filter "label=com.docker.compose.project=$claim_project" | wc -l)" = "$(sed -n '/^volumes:/,$p' "$repo/deploy/compose/compose.yml" | grep -c '^  [A-Za-z0-9]')" ] &&
+  check ok "and makes every volume of the bundle that isn't there, with this project's labels" ||
+  check fail "and makes every volume of the bundle that isn't there, with this project's labels"
+claim >/dev/null && check ok "and passes once they're all its own" || check fail "and passes once they're all its own"
+docker volume ls -q --filter "label=com.docker.compose.project=$claim_project" | xargs -r docker volume rm -f >/dev/null
 cleanup_second
 finish

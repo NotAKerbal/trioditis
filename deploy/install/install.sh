@@ -992,6 +992,15 @@ if [ "$have_ipv6" != none ] && [ "$have_ipv6" != "$want_ipv6" ]; then
   compose --profile '*' down
 fi
 
+# A server restored onto a checkout with no install, or into another project, keeps this
+# (INSTALL_OWN_VOLUMES=1, which deploy/trioditis restore writes): every volume the bundle defines,
+# whichever profiles are on, is this project's by its labels before Compose starts anything, and
+# one not there yet is made now with them, so no volume another project makes under the same name
+# later can be mounted in its place (Compose only warns about a volume of another project's).
+if [ "$(get INSTALL_OWN_VOLUMES)" = 1 ]; then
+  owned=$(claim_volumes) || die "$owned So nothing was started; the volume is left as it is."
+fi
+
 say "Starting the database"
 compose up -d --remove-orphans postgres
 wait_healthy postgres

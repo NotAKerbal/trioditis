@@ -44,6 +44,7 @@ TELEGRAM_API_HASH
 INSTALL_EDGE_NETWORK
 INSTALL_PROXY_ADDRESS
 INSTALL_FRAME_ANCESTORS
+INSTALL_OWN_VOLUMES
 # Not written by install.sh: settings an operator may add by hand, which backups keep too.
 META_PROXY
 BRIDGE_EGRESS_DENY

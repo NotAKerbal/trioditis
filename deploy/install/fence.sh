@@ -182,7 +182,9 @@ since=$(date +%s)" || die "Couldn't write deploy/.bridge-hold."
   marker_write "$rules_file" "$text" || die "Couldn't write $rules_file."
   nft -f "$rules_file" || die "nftables refused the fence ($rules_file, above)."
   # The table as nftables holds it now, which fence --check compares the live one with.
-  marker_write "$rules_file.loaded" "$(nft list table inet "$table")" || die "Couldn't record the loaded fence."
+  local loaded
+  loaded=$(nft list table inet "$table") && [ -n "$loaded" ] || die "Couldn't read the fence back from nftables: run fence again."
+  marker_write "$rules_file.loaded" "$loaded" || die "Couldn't record the loaded fence."
   boot_load "$boot_conf" "$rules_file"
   say "Fenced: only $allow is reachable from $([ "$mode" = all-bridges ] && echo 'every Docker bridge' || echo "project ${project}'s networks"). Check it with deploy/trioditis fence --check."
 }
