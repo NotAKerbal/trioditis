@@ -427,14 +427,24 @@ name/new" ] && check ok "a destination that resolves through a link to a newline
 mkdir -p "$backups/physical" "$backups/logical/odd
 dir/backup"
 ln -s "$backups/logical/odd
-dir" "$backups/alias"
-ln -s "$backups/physical" "$backups/alias/link"
-trioditis backup "$backups/alias/link/../backup" >"$root/dotdot.out" 2>&1 || true
+dir" "$backups/dotdot-alias"
+ln -s "$backups/physical" "$backups/dotdot-alias/link"
+trioditis backup "$backups/dotdot-alias/link/../backup" >"$root/dotdot.out" 2>&1 || true
 published=$(sed -n 's/^Backed up project [^ ]* to \(.*\) (archive\.enc.*/\1/p' "$root/dotdot.out")
 [ -z "$(ls -A "$backups/logical/odd
-dir/backup")" ] && [ "$(dirname "$published")" = "$(cd "$backups" && pwd -P)/backup" ] &&
+dir/backup")" ] && [ -d "$published" ] && [ "$(dirname "$published")" = "$(cd "$backups" && pwd -P)/backup" ] &&
   [ "$(sed -n 's/^path=//p' "$root/deploy/.last-backup")" = "$published" ] &&
   check ok "a destination through a link and '..' is backed up where it resolves, never into a path with a newline" ||
   check fail "a destination through a link and '..' is backed up where it resolves ($(tail -1 "$root/dotdot.out"))"
+
+
+# A link on the way that leads nowhere (a disk not mounted) is refused, nothing made where it
+# points.
+ln -s "$backups/not-mounted/backups" "$backups/offsite"
+trioditis backup "$backups/offsite/server" >/dev/null 2>&1 && check fail "a destination through a link that leads nowhere is refused" ||
+  { [ ! -e "$backups/not-mounted" ] && check ok "a destination through a link that leads nowhere is refused, nothing made where it points" ||
+    check fail "a destination through a link that leads nowhere is refused, nothing made where it points"; }
+(cd "$backups" && trioditis backup offsite/server >/dev/null 2>&1) && check fail "and given as a relative path too" ||
+  { [ ! -e "$backups/not-mounted" ] && check ok "and given as a relative path too" || check fail "and given as a relative path too"; }
 
 finish

@@ -157,7 +157,8 @@ derive_public_keys() {
 # backend's auth provider checks RS256 tokens (@convex-dev/better-auth's getAuthConfigProvider,
 # packages/backend/convex/auth.config.ts), so it must be valid JSON, an object whose "keys" list
 # holds at least one key, and every key in it is an RSA key for signatures (use absent or sig,
-# alg absent or RS256) that the backend's verifier (ring, through Convex's biscuit) takes; the
+# alg absent or RS256), with a string kid the backend finds it by, that the backend's verifier
+# (ring, through Convex's biscuit) takes; the
 # backend reads the whole set before it picks a key, so one it can't read fails them all. Each
 # must have: n and e in canonical unpadded
 # base64url, an odd modulus of 2048 to 8192 bits with no leading zero byte, an odd exponent
@@ -174,6 +175,8 @@ usable_jwks() {
       try { set = JSON.parse(input) } catch { process.exit(1) }
       const usable = (k) => {
         if (!k || typeof k !== 'object' || Array.isArray(k) || k.kty !== 'RSA') return false
+        // The backend finds the key a token names by its kid, a string.
+        if (typeof k.kid !== 'string' || k.kid === '') return false
         if ((k.use !== undefined && k.use !== 'sig') || (k.alg !== undefined && k.alg !== 'RS256')) return false
         // Canonical: decoded and encoded again, the same text (no stray bits, no padding).
         const bytesOf = (v) => {
@@ -337,6 +340,24 @@ case "${1:-}" in
     # anything is made.
     case "$2" in *'
 '*) echo "The backup directory's path has a newline in it; pick another." >&2; exit 2 ;; esac
+    # A link on the way that leads nowhere (an unmounted disk, say) is refused, rather than
+    # followed to make its target on whatever filesystem holds that path.
+    dangling_prefix=''
+    case "$2" in /*) dangling_prefix=/ ;; esac
+    set -f
+    old_ifs=$IFS
+    IFS=/
+    for part in $2; do
+      [ -n "$part" ] || continue
+      case "$dangling_prefix" in '') dangling_prefix=$part ;; */) dangling_prefix=$dangling_prefix$part ;; *) dangling_prefix=$dangling_prefix/$part ;; esac
+      if [ -L "$dangling_prefix" ] && [ ! -e "$dangling_prefix" ]; then
+        IFS=$old_ifs
+        echo "$dangling_prefix is a link to something that isn't there (a disk not mounted?), so nothing was backed up." >&2
+        exit 2
+      fi
+    done
+    IFS=$old_ifs
+    set +f
     # Resolved with any newline it ends in kept (command substitution would drop it), and checked
     # again: a link on the way can lead somewhere with a newline in its name.
     planned=$(realpath -m -- "$2" && echo x) || { echo "Can't resolve $2." >&2; exit 2; }

@@ -154,6 +154,14 @@ for set in "$good,$odd" "$odd,$good"; do
 200" TRIODITIS_JWKS_TRIES=1 stubbed jwks-check 2>&1) && check fail "jwks-check fails on a good key beside one the backend can't read" ||
     check ok "jwks-check fails on a good key beside one the backend can't read"
 done
+# A key the backend can't name (no kid, or one that isn't a string), alone or beside a good one.
+nokid=$(printf '%s' "$rsa" | sed 's/^{/{"alg":"RS256",/')
+numkid=$(printf '%s' "$rsa" | sed 's/^{/{"kid":7,/')
+for set in "$nokid" "$good,$numkid"; do
+  out=$(STUB_JWKS="{\"keys\":[$set]}
+200" TRIODITIS_JWKS_TRIES=1 stubbed jwks-check 2>&1) && check fail "jwks-check fails on a key without a string kid" ||
+    check ok "jwks-check fails on a key without a string kid"
+done
 # The same modulus with an exponent no public key has (RFC 8017: odd, from 3 to n - 1).
 rsa_n=$(printf '%s' "$rsa" | sed 's/.*"n":"\([^"]*\)".*/\1/')
 for case in "x25519:$x25519" "P-256:$p256" "1024-bit RSA:$rsa_short" 'RSA with a broken modulus:{"kty":"RSA","n":"!!","e":"AQAB"}' \
