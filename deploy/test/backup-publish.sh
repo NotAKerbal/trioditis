@@ -388,18 +388,46 @@ else
 fi
 
 
-# Into a directory it makes, nested, with spaces in its names: it and every directory above it
-# are flushed, and deploy/.last-backup names the backup.
+# Into a directory it makes, nested, with spaces in its names: the backup's files and directory,
+# then the filesystem it's on (sync -f, which reaches the directories mkdir made without reading
+# the ones above), are flushed before deploy/.last-backup names it; if the flush fails, the backup
+# fails and deploy/.last-backup still names the one before. A stub sync, first on PATH, records
+# its calls, and fails sync -f when asked to.
+mkdir -p "$root/syncstub"
+{
+  echo '#!/bin/sh'
+  echo "printf '%s\\n' \"\$*\" >>\"$root/sync.log\""
+  echo '[ -z "${STUB_SYNCFS_FAIL:-}" ] || [ "$1" != -f ] || exit 1'
+  echo 'PATH=/usr/bin:/bin exec sync "$@"'
+} >"$root/syncstub/sync"
+chmod +x "$root/syncstub/sync"
 spaced="$backups/My Backups/one more"
-if trioditis backup "$spaced" >"$root/spaced.out" 2>&1; then
+: >"$root/sync.log"
+if PATH="$root/syncstub:$PATH" trioditis backup "$spaced" >"$root/spaced.out" 2>&1; then
   published=$(sed -n 's/^Backed up project [^ ]* to \(.*\) (archive\.enc.*/\1/p' "$root/spaced.out")
+  real_spaced=$(cd "$spaced" && pwd -P)
   [ -d "$published" ] && [ "$(sed -n 's/^path=//p' "$root/deploy/.last-backup")" = "$published" ] &&
-    check ok "a backup into new nested directories with spaces in their names succeeds, and .last-backup names it" ||
-    check fail "a backup into new nested directories with spaces ($(tail -2 "$root/spaced.out"))"
+    grep -qxF -- "-f $real_spaced" "$root/sync.log" &&
+    check ok "a backup into new nested directories with spaces in their names flushes their filesystem, and .last-backup names it" ||
+    check fail "a backup into new nested directories with spaces ($(tr '\n' ';' <"$root/sync.log"))"
 else
   check fail "a backup into new nested directories with spaces in their names succeeds ($(tail -2 "$root/spaced.out"))"
 fi
+cp "$root/deploy/.last-backup" "$root/last.before.flush"
+PATH="$root/syncstub:$PATH" STUB_SYNCFS_FAIL=1 trioditis backup "$backups/flush fails/x" >/dev/null 2>&1 &&
+  check fail "a backup whose flush fails fails" ||
+  { cmp -s "$root/deploy/.last-backup" "$root/last.before.flush" &&
+    check ok "a backup whose flush fails fails, and deploy/.last-backup still names the one before" ||
+    check fail "a backup whose flush fails leaves deploy/.last-backup alone"; }
 
+# Beneath a directory that can be searched but not read (as /home often is for other users): the
+# flush never needs to read the directories above the backup's own.
+mkdir "$backups/search-only"
+chmod 0311 "$backups/search-only"
+trioditis backup "$backups/search-only/mine/backups" >"$root/search-only.out" 2>&1 &&
+  check ok "a backup beneath a directory that can be searched but not read succeeds" ||
+  check fail "a backup beneath a directory that can be searched but not read succeeds ($(tail -1 "$root/search-only.out"))"
+chmod 0755 "$backups/search-only"
 
 # A destination whose path ends in a newline is refused before anything is made (command
 # substitution would drop the newline and back up beside it).
@@ -422,6 +450,18 @@ trioditis backup "$backups/alias/new" >/dev/null 2>&1 && check fail "a destinati
 name/new" 2>/dev/null)" ] && cmp -s "$root/deploy/.last-backup" "$root/last.before" &&
     check ok "a destination that leads to a path with a newline is refused, nothing published there" ||
     check fail "a destination that leads to a path with a newline is refused, nothing published there"; }
+
+# And through a link (its own name has no newline) to a directory whose name ends in one, with
+# the same name without it beside it: neither gets the backup.
+mkdir "$backups/trailing
+" "$backups/trailing"
+ln -s "$backups/trailing
+" "$backups/to-trailing"
+trioditis backup "$backups/to-trailing" >/dev/null 2>&1 && check fail "a destination that leads to a name ending in a newline is refused" ||
+  { [ -z "$(ls -A "$backups/trailing
+")" ] && [ -z "$(ls -A "$backups/trailing")" ] && cmp -s "$root/deploy/.last-backup" "$root/last.before" &&
+    check ok "a destination that leads to a name ending in a newline is refused, nothing published in it or beside it" ||
+    check fail "a destination that leads to a name ending in a newline is refused, nothing published in it or beside it"; }
 
 # The same through a link and then '..', which the shell reads as alias/backup.
 mkdir -p "$backups/physical" "$backups/logical/odd
