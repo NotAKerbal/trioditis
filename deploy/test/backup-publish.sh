@@ -388,16 +388,19 @@ else
 fi
 
 
-# Into a directory it makes, nested, with spaces in its names: the backup's files and directory,
-# then the filesystem it's on (sync -f, which reaches the directories mkdir made without reading
-# the ones above), are flushed before deploy/.last-backup names it; if the flush fails, the backup
-# fails and deploy/.last-backup still names the one before. A stub sync, first on PATH, records
-# its calls, and fails sync -f when asked to.
+# Into a directory it makes, nested, with spaces in its names: the backup's files, then the
+# filesystem they're on (sync -f, which reaches every directory involved without opening one),
+# are flushed before deploy/.last-backup names it; if the flush fails, the backup fails and
+# deploy/.last-backup still names the one before. A stub sync, first on PATH, records its calls,
+# fails to open any directory under the backups (as on a disk whose directories can't be read),
+# and fails sync -f when asked to.
 mkdir -p "$root/syncstub"
 {
   echo '#!/bin/sh'
   echo "printf '%s\\n' \"\$*\" >>\"$root/sync.log\""
   echo '[ -z "${STUB_SYNCFS_FAIL:-}" ] || [ "$1" != -f ] || exit 1'
+  # Opening any directory under the backups fails, as on a disk whose directories can't be read.
+  echo "for a; do case \"\$a\" in \"$backups\"/*) [ ! -d \"\$a\" ] || exit 1 ;; esac; done"
   echo 'PATH=/usr/bin:/bin exec sync "$@"'
 } >"$root/syncstub/sync"
 chmod +x "$root/syncstub/sync"
@@ -407,7 +410,7 @@ if PATH="$root/syncstub:$PATH" trioditis backup "$spaced" >"$root/spaced.out" 2>
   published=$(sed -n 's/^Backed up project [^ ]* to \(.*\) (archive\.enc.*/\1/p' "$root/spaced.out")
   real_spaced=$(cd "$spaced" && pwd -P)
   [ -d "$published" ] && [ "$(sed -n 's/^path=//p' "$root/deploy/.last-backup")" = "$published" ] &&
-    grep -qxF -- "-f $published" "$root/sync.log" &&
+    grep -qxF -- "-f $published/archive.enc" "$root/sync.log" &&
     check ok "a backup into new nested directories with spaces in their names flushes their filesystem, and .last-backup names it" ||
     check fail "a backup into new nested directories with spaces ($(tr '\n' ';' <"$root/sync.log"))"
 else

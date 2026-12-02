@@ -593,11 +593,11 @@ case "${1:-}" in
     # On disk before it's reported, so a caller that records it (update --to) and then changes the
     # data never holds a record of a backup a power cut took away: the files, then the directories
     # that name them.
-    # Then the whole filesystem it's on (syncfs), through the backup's own directory, which it
-    # made and can read: that reaches its entry in the destination and any directory mkdir made
-    # for it, without reading the destination or anything above it, which may only be writable
-    # or searchable (a home directory's parent, say).
-    sync "$name/archive.enc" "$name/secrets.env.enc" "$name/backup.info" "$name" && sync -f "$name" ||
+    # Then the whole filesystem they're on (syncfs, through one of them), which reaches the
+    # backup's directory, its entry in the destination and any directory mkdir made for it, all
+    # without opening a directory: any of them may be writable and searchable but not readable (a
+    # home directory's parent, or a FAT disk mounted with a directory mask).
+    sync "$name/archive.enc" "$name/secrets.env.enc" "$name/backup.info" && sync -f "$name/archive.enc" ||
       { echo "Couldn't flush the backup to disk in $dir." >&2; exit 1; }
     # The last backup of this install, for the installer: an upgrade that changes the database
     # images wants one made at the version it upgrades from. Written whole and flushed
