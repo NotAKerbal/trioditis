@@ -55,6 +55,36 @@ deploy/trioditis update --finish <commit>
 
 A hold that was there before the update (`held-before=yes` in `deploy/.update`) is the caller's, and the update never lifts it.
 
+## Moving to another host
+
+```sh
+deploy/trioditis restore --hold-bridges --project messages --keys <key file> <backup> -- \
+  --public-url https://chat.example.com --edge-network apps-messages --trusted-proxies 192.168.1.5/32 \
+  --proxy-address 192.168.1.5 --no-updater --images-from <tag> --image-ids <file>
+```
+
+- `--project <name>` restores into another Compose project: the backup's volumes are loaded into the project's own (`<name>_postgres`, …), and `deploy/.env` names it. A project that already has a volume of one of those names is refused. On a checkout that has an install, a backup of another project is restored only into that install's project (`--project` naming it), with its own keys, which must be the backup's; the copy of the server it makes first opens with its own `BACKUP_KEY`. Volumes of any other project are never touched.
+- `--hold-bridges` holds the bridges before the restore stops, renames or installs anything, and they stay held; a hold already there is kept either way.
+- Everything after `--` goes to the installer that starts the restored server, on top of the backup's settings: how this host runs it (its mode, bind, trusted proxies, edge network, proxy address, frame ancestors, updater, prebuilt images). Options that would leave the restore unfinished (`--prepare-only`) are refused.
+
+The same command moves a server back: restore its newer backup into the old host's install with `--project` naming that install's project, its standalone options after `--`, and no `--keys`.
+
+## Fences
+
+Before a copy of the server starts elsewhere, the old one is fenced, so the networks never see two copies at once (run as root):
+
+```sh
+sudo deploy/trioditis fence --allow <proxy address>:443   # hold, restart policies off, firewall
+sudo deploy/trioditis fence --check                       # after fence, and after every reboot
+sudo deploy/trioditis fence --remove                      # the firewall only; the hold stays
+```
+
+`fence` holds the bridges, takes every container's restart policy away, and loads an nftables table of its own (`inet trioditis_fence`, in `/etc/nftables.d/trioditis-fence.nft`, which `/etc/nftables.conf` includes, so it's loaded again at boot). It drops every packet that leaves one of the server's Docker bridges for anywhere else, except replies to connections that came in and every packet to the one allowed address and port: the proxy, through which the backend fetches its sign-in keys. Traffic within a bridge is untouched.
+
+By default it fences the networks of the server's project (and its edge network), each by its bridge, and records each network's ID; internal networks need no rule. `--all-bridges` fences every Docker bridge on the host, present and future (`docker0` and `br-*`), so networks a restore makes later are fenced from birth; it works on a checkout with no install yet, and refuses while containers of any other project exist unless `--also <project>` names each. Use it only on a host where nothing else needs to reach out.
+
+`fence --check` fails unless the hold is active with no bridge container, the table is loaded, every network of the project is fenced as it is now, and, from a throwaway container on each of them, an outside address (`--outside`, default `1.1.1.1:443`) gets nowhere while a whole HTTPS exchange with the proxy completes (any HTTP status counts). A fence that was cut off is run again.
+
 ## Checking the sign-in keys' route
 
 ```sh

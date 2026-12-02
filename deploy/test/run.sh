@@ -4,7 +4,7 @@
 cd "$(dirname "$0")" || exit 1
 failed=''
 for test in backup-crypt.sh backup-publish.sh backup-restart.sh restore.sh keys.sh lock.sh env-source.sh caddy-headers.sh \
-  caddy-routes.sh ports.sh install-settings.sh install-edge.sh hold.sh update-to.sh restore-project.sh updater.sh; do
+  caddy-routes.sh ports.sh install-settings.sh install-edge.sh hold.sh update-to.sh restore-project.sh fence.sh updater.sh; do
   sh "./$test" || failed="$failed $test"
 done
 if [ -n "$failed" ]; then

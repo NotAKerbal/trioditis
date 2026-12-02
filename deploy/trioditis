@@ -4,7 +4,8 @@
 # Also `deploy/trioditis backup <dir>`, `deploy/trioditis restore <backup>`,
 # `deploy/trioditis keys export|import <file>` and `deploy/trioditis create-admin <email>`:
 # see docs/deploy.md. For a server another one manages (docs/deploy.md, Managed by another
-# server): `hold [--check]` and `start-bridges` (the bridge hold), `update --to <commit> ...`
+# server): `hold [--check]` and `start-bridges` (the bridge hold), `fence` (deploy/install/fence.sh),
+# `update --to <commit> ...`
 # (deploy/install/update.sh), `jwks-check`, `backup-check <backup>` and `config --all-profiles`.
 #
 # What backup guards against (docs/deploy.md, Backup): the operator's mistakes, a second
@@ -36,7 +37,7 @@ take_lock() {
   locked=1
   # A bridge hold whose activation was cut off is finished before anything else (lifecycle.sh).
   # Before the install's project is known (a restore, a backup), that's done once it is, below.
-  [ -z "${project:-}" ] || finish_hold
+  [ -z "${project:-}" ] || [ "${fresh:-0}" = 1 ] || finish_hold
 }
 finish_hold() {
   hold_complete || { echo "Couldn't finish holding the bridges (deploy/.bridge-hold): their containers are still there. Run this again." >&2; exit 1; }
@@ -48,6 +49,9 @@ finish_hold() {
 # settings, from the backup and the key file; every other command needs the install's.
 fresh=0
 if [ "${1:-}" = restore ] && [ ! -e "$env_file" ] && [ ! -L "$env_file" ]; then
+  fresh=1
+# A fence on a checkout with no install (before a restore onto it) holds and fences without one.
+elif [ "${1:-}" = fence ] && [ ! -e "$env_file" ] && [ ! -L "$env_file" ]; then
   fresh=1
 elif [ ! -f "$env_file" ]; then
   echo "No install here yet. Run deploy/install/install.sh first, or restore a backup onto it with deploy/trioditis restore --keys <key file> <backup>." >&2
@@ -1245,6 +1249,13 @@ BACKUP_KEY=$backup_key"
       { echo "The backup's settings and its backup.info don't agree on its version and project." >&2; exit 1; }
     unset settings
     printf 'project=%s\nversion=%s\n' "$info_project" "$info_version"
+    ;;
+  fence)
+    # deploy/install/fence.sh, as root, holding the lock (on descriptor 9).
+    shift
+    take_lock
+    [ "$fresh" = 1 ] || check_env_text
+    exec bash "$here/install/fence.sh" "$@"
     ;;
   update)
     # deploy/install/update.sh, holding the lock (on descriptor 9, which it and the backup and
