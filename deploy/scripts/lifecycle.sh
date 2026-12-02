@@ -129,12 +129,18 @@ update_file() { printf '%s/.update' "$here"; }
 claim_volumes() {
   for claim_kind in $(sed -n '/^volumes:/,$p' "$here/compose/compose.yml" | sed -n 's/^  \([A-Za-z0-9][A-Za-z0-9_.-]*\):.*/\1/p'); do
     claim_volume="${project}_$claim_kind"
-    if [ "${1:-}" = check ]; then docker volume inspect "$claim_volume" >/dev/null 2>&1 || continue; fi
-    docker volume inspect "$claim_volume" >/dev/null 2>&1 ||
-      docker volume create --label "com.docker.compose.project=$project" --label "com.docker.compose.volume=$claim_kind" "$claim_volume" >/dev/null ||
-      { echo "Couldn't make the volume $claim_volume."; return 1; }
-    [ "$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}/{{index .Labels "com.docker.compose.volume"}}' "$claim_volume")" = \
-      "$project/$claim_kind" ] ||
+    if [ "${1:-}" = check ]; then
+      # One read: a volume that isn't there is skipped, never made.
+      claim_labels=$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}/{{index .Labels "com.docker.compose.volume"}}' "$claim_volume" 2>/dev/null) ||
+        continue
+    else
+      docker volume inspect "$claim_volume" >/dev/null 2>&1 ||
+        docker volume create --label "com.docker.compose.project=$project" --label "com.docker.compose.volume=$claim_kind" "$claim_volume" >/dev/null ||
+        { echo "Couldn't make the volume $claim_volume."; return 1; }
+      claim_labels=$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}/{{index .Labels "com.docker.compose.volume"}}' "$claim_volume") ||
+        { echo "Couldn't read the volume $claim_volume."; return 1; }
+    fi
+    [ "$claim_labels" = "$project/$claim_kind" ] ||
       { echo "The volume $claim_volume on this Docker isn't project $project's $claim_kind volume (by its labels)."; return 1; }
   done
 }

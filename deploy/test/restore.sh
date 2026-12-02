@@ -343,7 +343,8 @@ done
 fill bridge-whatsapp 'echo half >/v/a'
 run restore --yes --keys "$backups/keys" "$b1"
 [ "$status" = 0 ] && [ "$(contents)" = "$as_backed_up" ] && grep -qx "RESTORE_ID=$run_id" "$env_file" &&
-  [ "$(grep -v '^RESTORE_ID=' "$env_file" | sort)" = "$(grep -vE '^(OPERATOR_NOTE|RESTORE_ID)=' "$root/env.lost" | sort)" ] &&
+  [ "$(grep -vE '^(RESTORE_ID|INSTALL_OWN_VOLUMES)=' "$env_file" | sort)" = "$(grep -vE '^(OPERATOR_NOTE|RESTORE_ID)=' "$root/env.lost" | sort)" ] &&
+  grep -qx INSTALL_OWN_VOLUMES=1 "$env_file" &&
   [ -e "$root/installs" ] && check ok "with --keys it carries on from the run that was cut off, onto a checkout with no install" ||
   { check fail "with --keys it carries on from the run that was cut off, onto a checkout with no install"; cat "$root/out" >&2; }
 
