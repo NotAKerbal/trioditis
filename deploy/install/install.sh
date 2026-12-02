@@ -82,6 +82,8 @@ Options (each one is kept for later reruns):
   --prepare-only       Write the settings, secrets, key pairs and runtime files, then stop,
                        without calling Docker at all. A later run without it starts the server.
                        Not kept for reruns
+  --no-runtime         With --prepare-only: leave deploy/runtime/ (which the running server
+                       serves) as it is; the run that starts the server writes it. Not kept
   --if-changed         Do nothing (no build, no function deploy, no restart) when this commit
                        and these settings are what's installed and running already. Not kept
   --images-from <tag>  Use the images built earlier under <tag> (build-images.sh) instead of
@@ -106,6 +108,7 @@ new_server_keys=0
 setup_link=1
 without_backup=0
 prepare_only=0
+no_runtime=0
 if_changed=0
 images_from=''
 image_ids=''
@@ -137,6 +140,7 @@ while [ $# -gt 0 ]; do
     --proxy-address) proxy_address=$2; shift ;;
     --frame-ancestors) frame_ancestors=$2; shift ;;
     --prepare-only) prepare_only=1 ;;
+    --no-runtime) no_runtime=1 ;;
     --if-changed) if_changed=1 ;;
     --images-from) images_from=$2; shift ;;
     --image-ids) image_ids=$2; shift ;;
@@ -153,6 +157,7 @@ fi
 [ -z "$image_ids" ] || [ -n "$images_from" ] || die "--image-ids goes with --images-from."
 [ -z "$images_from" ] || [[ "$images_from" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || die "--images-from takes an image tag."
 [ "$images_from" != local ] || die "--images-from local would tag the images as themselves; give the tag they were built under."
+[ "$no_runtime" = 0 ] || [ "$prepare_only" = 1 ] || die "--no-runtime goes with --prepare-only: the run that starts the server writes deploy/runtime."
 if [ "$prepare_only" = 1 ] && { [ -n "$images_from" ] || [ -n "$update_backup" ] || [ "$if_changed" = 1 ]; }; then
   die "--prepare-only starts nothing, so it takes no --images-from, --update-backup or --if-changed."
 fi
@@ -798,20 +803,24 @@ if [ "${#new_pairs[@]}" -gt 0 ]; then
 fi
 
 # Caddy serves it (as another user), so it's world-readable; written like deploy/.env. Checked
-# before anything is made, so a symlink there never leads mkdir elsewhere.
-[ ! -L "$here/runtime" ] || die "deploy/runtime is a symlink; it must be a directory of this checkout."
-[ ! -e "$here/runtime" ] || [ -d "$here/runtime" ] || die "deploy/runtime isn't a directory; it must be a directory of this checkout."
-mkdir -p "$here/runtime"
-write_file "$here/runtime/config.json" \
-  "{ \"convexUrl\": \"$public_url/convex\", \"convexSiteUrl\": \"$public_url\", \"environment\": \"selfhosted\" }" 644
-# The commit the functions are deployed from (deploy-functions.sh reads it).
-write_file "$here/runtime/version" "$version" 644
-# The test fixture's queue (compose.yml, bridge-fixture), outside every volume: written by tests
-# from the host, and taken (renamed) by the bridge host's own user, so anyone may write in it. Only
-# where the fixture is bridged, which is never a server people use.
-if [[ " ${network_list[*]} " == *" fixture "* ]]; then
-  [ ! -L "$here/runtime/fixture" ] || die "deploy/runtime/fixture is a symlink; it must be a directory."
-  { mkdir -p "$here/runtime/fixture" && chmod 0777 "$here/runtime/fixture"; } || die "Couldn't make deploy/runtime/fixture."
+# before anything is made, so a symlink there never leads mkdir elsewhere. With --prepare-only
+# --no-runtime it's left as it is: a server still running serves it (bind-mounted), and the
+# settings just prepared (another address, say) mustn't reach it before that server is stopped.
+if [ "$no_runtime" = 0 ]; then
+  [ ! -L "$here/runtime" ] || die "deploy/runtime is a symlink; it must be a directory of this checkout."
+  [ ! -e "$here/runtime" ] || [ -d "$here/runtime" ] || die "deploy/runtime isn't a directory; it must be a directory of this checkout."
+  mkdir -p "$here/runtime"
+  write_file "$here/runtime/config.json" \
+    "{ \"convexUrl\": \"$public_url/convex\", \"convexSiteUrl\": \"$public_url\", \"environment\": \"selfhosted\" }" 644
+  # The commit the functions are deployed from (deploy-functions.sh reads it).
+  write_file "$here/runtime/version" "$version" 644
+  # The test fixture's queue (compose.yml, bridge-fixture), outside every volume: written by tests
+  # from the host, and taken (renamed) by the bridge host's own user, so anyone may write in it. Only
+  # where the fixture is bridged, which is never a server people use.
+  if [[ " ${network_list[*]} " == *" fixture "* ]]; then
+    [ ! -L "$here/runtime/fixture" ] || die "deploy/runtime/fixture is a symlink; it must be a directory."
+    { mkdir -p "$here/runtime/fixture" && chmod 0777 "$here/runtime/fixture"; } || die "Couldn't make deploy/runtime/fixture."
+  fi
 fi
 
 if [ "$prepare_only" = 1 ]; then

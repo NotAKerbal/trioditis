@@ -14,6 +14,9 @@
 #   get past it, and one record disagreeing stops it;
 # - --images-from tags each image :local, checked against --image-ids first, and builds nothing;
 #   one missing or different image refuses with nothing tagged;
+# - --prepare-only --no-runtime writes the settings but leaves deploy/runtime/ exactly as it was
+#   (or absent), still with no Docker call; the run that starts the server then writes it; and
+#   --no-runtime without --prepare-only is refused before anything is saved;
 # - a standalone install with none of the new options writes the same settings and makes the
 #   same Docker calls as the installer before them (518aa588), but for its key pairs, which come
 #   from deploy/scripts/gen-keys.sh now, not a container.
@@ -132,6 +135,36 @@ done
 [ "$same" = 1 ] && [ ! -s "$log" ] && check ok "run again, it keeps every secret, still without Docker" || check fail "run again, it keeps every secret"
 [ "$(value INSTALL_FRAME_ANCESTORS)" = 'https://home.example.com https://x.example.com:8443' ] &&
   check ok "and the options it was given before" || check fail "and the options it was given before"
+
+# --prepare-only --no-runtime: another address prepared while the server (serving deploy/runtime)
+# still runs leaves deploy/runtime exactly as it was.
+cp -a "$work/checkout/deploy/runtime" "$work/runtime.before"
+# shellcheck disable=SC2086
+STUB_FAIL=1 install --prepare-only --no-runtime $(echo "$edge_options" | sed 's|https://chat.example.com|https://moved.example.com|') &&
+  [ ! -s "$log" ] && [ "$(value PUBLIC_URL)" = https://moved.example.com ] && diff -r "$work/runtime.before" "$work/checkout/deploy/runtime" >/dev/null &&
+  [ "$(stat -c %Y "$work/checkout/deploy/runtime/config.json")" = "$(stat -c %Y "$work/runtime.before/config.json")" ] &&
+  check ok "--prepare-only --no-runtime saves another address, leaving deploy/runtime as it was, with no Docker call" ||
+  check fail "--prepare-only --no-runtime leaves deploy/runtime as it was ($(tail -1 "$work/out"); $(cat "$log"))"
+rm -rf "$work/runtime.before"
+# shellcheck disable=SC2086
+STUB_EDGE=apps-chat install $(echo "$edge_options" | sed 's|https://chat.example.com|https://moved.example.com|') || true
+grep -q '"convexUrl": "https://moved.example.com/convex"' "$work/checkout/deploy/runtime/config.json" &&
+  check ok "the run that starts it writes deploy/runtime (--no-runtime isn't kept)" || check fail "the run that starts it writes deploy/runtime ($(tail -1 "$work/out"))"
+# With no install yet, it makes no deploy/runtime at all.
+checkout
+# shellcheck disable=SC2086
+STUB_FAIL=1 install --prepare-only --no-runtime $edge_options && [ ! -s "$log" ] && [ -n "$(value BRIDGE_PRIVATE_KEY)" ] &&
+  [ ! -e "$work/checkout/deploy/runtime" ] &&
+  check ok "with no install yet, --prepare-only --no-runtime writes deploy/.env and no deploy/runtime" ||
+  check fail "with no install yet, --prepare-only --no-runtime writes deploy/.env and no deploy/runtime ($(tail -1 "$work/out"))"
+checkout
+if install --no-runtime --host 127.0.0.1 --no-updater; then status=0; else status=$?; fi
+[ "$status" != 0 ] && grep -q -- "--no-runtime goes with --prepare-only" "$work/out" && [ ! -e "$work/checkout/deploy/.env" ] && [ ! -s "$log" ] &&
+  check ok "--no-runtime without --prepare-only is refused, nothing saved" || check fail "--no-runtime without --prepare-only is refused ($(tail -1 "$work/out"))"
+# Back to the edge checkout the next checks use.
+checkout
+# shellcheck disable=SC2086
+TRIODITIS_PROJECT=edge-test STUB_FAIL=1 install --prepare-only $edge_options --frame-ancestors https://home.example.com,https://x.example.com:8443 >/dev/null
 
 # The run that starts it: the edge network's subnets, read then.
 # shellcheck disable=SC2086
