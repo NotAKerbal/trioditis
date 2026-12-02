@@ -407,7 +407,7 @@ if PATH="$root/syncstub:$PATH" trioditis backup "$spaced" >"$root/spaced.out" 2>
   published=$(sed -n 's/^Backed up project [^ ]* to \(.*\) (archive\.enc.*/\1/p' "$root/spaced.out")
   real_spaced=$(cd "$spaced" && pwd -P)
   [ -d "$published" ] && [ "$(sed -n 's/^path=//p' "$root/deploy/.last-backup")" = "$published" ] &&
-    grep -qxF -- "-f $real_spaced" "$root/sync.log" &&
+    grep -qxF -- "-f $published" "$root/sync.log" &&
     check ok "a backup into new nested directories with spaces in their names flushes their filesystem, and .last-backup names it" ||
     check fail "a backup into new nested directories with spaces ($(tr '\n' ';' <"$root/sync.log"))"
 else
@@ -428,6 +428,14 @@ trioditis backup "$backups/search-only/mine/backups" >"$root/search-only.out" 2>
   check ok "a backup beneath a directory that can be searched but not read succeeds" ||
   check fail "a backup beneath a directory that can be searched but not read succeeds ($(tail -1 "$root/search-only.out"))"
 chmod 0755 "$backups/search-only"
+
+# Into a destination that can be written and entered but not read, as before.
+mkdir "$backups/write-only"
+chmod 0300 "$backups/write-only"
+trioditis backup "$backups/write-only" >"$root/write-only.out" 2>&1 &&
+  check ok "a backup into a destination that can be written but not read succeeds" ||
+  check fail "a backup into a destination that can be written but not read succeeds ($(tail -1 "$root/write-only.out"))"
+chmod 0755 "$backups/write-only"
 
 # A destination whose path ends in a newline is refused before anything is made (command
 # substitution would drop the newline and back up beside it).
