@@ -620,27 +620,49 @@ case "${1:-}" in
     ;;
   restore)
     shift
-    usage="Usage: deploy/trioditis restore [--yes] [--from-older-version] [--recovery-dir <dir>] [--keys <key file>] <backup directory>"
+    usage="Usage: deploy/trioditis restore [--yes] [--from-older-version] [--recovery-dir <dir>] [--keys <key file>] [--project <name>] [--hold-bridges] <backup directory> [-- <install.sh options>]"
     assume_yes=0
     older=0
     recovery_parent=''
     key_file=''
     source=''
+    # --project: the Compose project to restore into, when it isn't the backup's own: its volumes
+    # take the backup's in the new project's names (<project>_<volume>), and deploy/.env names it.
+    # --hold-bridges: the bridges are held (deploy/.bridge-hold) before anything else is done, and
+    # stay held afterwards; deploy/trioditis start-bridges starts them.
+    target_project=''
+    hold_bridges=0
     while [ $# -gt 0 ]; do
       case "$1" in
         --yes) assume_yes=1 ;;
         --from-older-version) older=1 ;;
-        --recovery-dir | --keys)
+        --hold-bridges) hold_bridges=1 ;;
+        --recovery-dir | --keys | --project)
           [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
-          if [ "$1" = --keys ]; then key_file=$2; else recovery_parent=$2; fi
+          case "$1" in --keys) key_file=$2 ;; --project) target_project=$2 ;; *) recovery_parent=$2 ;; esac
           shift
           ;;
+        --) shift && break ;;
         -*) echo "$usage" >&2; exit 2 ;;
         *) [ -z "$source" ] || { echo "$usage" >&2; exit 2; }; source=$1 ;;
       esac
       shift
     done
+    # What's left are install.sh options, applied on top of the backup's settings when the
+    # restored server starts (its mode, bind, trusted proxies, edge network, proxy address, frame
+    # ancestors, updater, prebuilt images): a backup from another server, or another mode, is
+    # started the way this one runs.
+    for option in "$@"; do
+      case "$option" in
+        --prepare-only | --update-backup | --update-backup=* | --new-server-keys | --if-changed)
+          echo "deploy/trioditis restore runs the installer to start the restored server; it doesn't take $option." >&2
+          exit 2
+          ;;
+      esac
+    done
     [ -n "$source" ] || { echo "$usage" >&2; exit 2; }
+    [ -z "$target_project" ] || printf '%s\n' "$target_project" | grep -qxE '[a-z0-9][a-z0-9_-]*' ||
+      { echo "--project takes a Compose project name: lowercase letters, digits, - and _." >&2; exit 2; }
     refuse() { echo "$*" >&2; echo "Nothing was changed." >&2; exit 1; }
     # A restore with no install that was cut off after it wrote deploy/.env (its marker says it
     # was one with no install, and names the RESTORE_ID that file has) is still that restore:
@@ -669,6 +691,22 @@ case "${1:-}" in
       [ -z "$key_file" ] || { echo "--keys is for restoring onto a checkout with no install; this one has its keys in deploy/.env." >&2; exit 2; }
       read_env
       backup_key=$(value_in BACKUP_KEY "$env_text")
+      # An install keeps its project for good: a backup of another project is restored into this
+      # one, and --project may only name it.
+      [ -z "$target_project" ] || [ "$target_project" = "$project" ] ||
+        refuse "This install's project is $project; a restore here can only be into it (--project $project)."
+    fi
+    # The bridge hold first, before the restore stops, renames or installs anything (and kept if
+    # one is already there). With no install there's nothing of this checkout's to stop, and the
+    # project isn't known yet, so it's only written; the restore then never creates a bridge.
+    if [ "$hold_bridges" = 1 ]; then
+      if [ "$fresh" = 1 ]; then
+        [ -n "$(hold_state)" ] || marker_write "$(hold_file)" "state=active
+since=$(date +%s)" || refuse "Couldn't write deploy/.bridge-hold."
+      else
+        hold_activate || refuse "Couldn't hold the bridges (deploy/.bridge-hold), so nothing was restored."
+      fi
+      echo "The bridges are held: none is created or started until deploy/trioditis start-bridges."
     fi
     source_dir=$(cd "$source" 2>/dev/null && pwd -P) || refuse "No backup at $source."
     if [ -f "$source_dir/archive.enc" ] && [ -f "$source_dir/secrets.env.enc" ]; then
@@ -744,9 +782,9 @@ case "${1:-}" in
     printf '%s\n' "$backup_env" | env_check >/dev/null || refuse "The backup's settings aren't in the form backup writes."
     backup_project=$(value_in COMPOSE_PROJECT_NAME "$backup_env")
     backup_project=${backup_project:-trioditis}
+    printf '%s\n' "$backup_project" | grep -qxE '[a-z0-9][a-z0-9_-]*' || refuse "The backup's project name isn't one an install uses."
     if [ "$fresh" = 1 ]; then
-      printf '%s\n' "$backup_project" | grep -qxE '[a-z0-9][a-z0-9_-]*' || refuse "The backup's project name isn't one an install uses."
-      project=$backup_project
+      project=${target_project:-$backup_project}
       # A checkout with no install has no way to stop, or back up, another checkout's server of
       # the same project on this Docker, so if that project has anything here (a volume, or a
       # container, running or not), the restore is that install's to do, from its own checkout.
@@ -762,7 +800,8 @@ case "${1:-}" in
       [ -z "$foreign" ] ||
         refuse "Project $project already has volumes or containers on this Docker, from another checkout. Restore it from that checkout (deploy/trioditis restore there backs it up first), or remove that install first."
     else
-      [ "$backup_project" = "$project" ] || refuse "The backup is of project $backup_project, and this install is $project."
+      [ "$backup_project" = "$project" ] || [ -n "$target_project" ] ||
+        refuse "The backup is of project $backup_project, and this install is $project. To restore it into this install, pass --project $project."
     fi
     # The server's keys must be the ones the backup's sealed data was sealed to: the backup
     # holds only their public halves, and they open its sends, login input and agent grants.
@@ -817,12 +856,13 @@ case "${1:-}" in
     volumes=$(printf '%s\n' "$manifest_text" | sed -n 's/^volume \([^ ]*\) [0-9]* [0-9]*$/\1/p')
     [ -n "$volumes" ] || refuse "The backup's manifest lists no volumes."
     for volume in $volumes; do
-      case "$volume" in "${project}_"*) ;; *) refuse "The backup holds volume $volume, which isn't this install's." ;; esac
+      case "$volume" in "${backup_project}_"*) ;; *) refuse "The backup holds volume $volume, which isn't its project's ($backup_project)." ;; esac
       printf '%s\n' "$volume" | grep -qxE '[A-Za-z0-9][A-Za-z0-9_.-]*' || refuse "The backup's manifest names a volume oddly ($volume)."
-      # With no install, a volume of that name already here (labelled by Compose or not) isn't
+      # With no install, a volume of the name it takes here (labelled by Compose or not) isn't
       # this restore's to empty.
-      [ "$fresh" = 0 ] || ! printf '%s\n' "$docker_volumes" | grep -qxF "$volume" || resumed_volume "$volume" ||
-        refuse "A volume named $volume is already on this Docker. Restore from the checkout it belongs to, or remove it first."
+      target_volume="${project}_${volume#"${backup_project}_"}"
+      [ "$fresh" = 0 ] || ! printf '%s\n' "$docker_volumes" | grep -qxF "$target_volume" || resumed_volume "$target_volume" ||
+        refuse "A volume named $target_volume is already on this Docker. Restore from the checkout it belongs to, or remove it first."
     done
     # shellcheck disable=SC2016 # expanded in the container
     stray=$( { stream "$source_dir"; echo "$?" >"$work/read"; } |
@@ -853,11 +893,11 @@ case "${1:-}" in
       refuse "The backup's archive is from version $manifest_version, and its settings from ${backup_version:-unknown}."
     backup_pg=$(printf '%s\n' "$manifest_text" | sed -n 's/^postgres \([0-9][0-9]*\)$/\1/p')
     # A manifest from before it recorded the Postgres version: read it from the archived data.
-    if [ -z "$backup_pg" ] && printf '%s\n' "$volumes" | grep -qxF "${project}_postgres"; then
+    if [ -z "$backup_pg" ] && printf '%s\n' "$volumes" | grep -qxF "${backup_project}_postgres"; then
       # shellcheck disable=SC2016 # expanded in the container
       backup_pg=$( { stream "$source_dir"; echo "$?" >"$work/read"; } |
         docker run --rm -i --sig-proxy=false --log-driver none --entrypoint sh "$tool" -c \
-          'tar -xOf - "./$1/PG_VERSION"' sh "${project}_postgres") && [ "$(cat "$work/read")" = 0 ] &&
+          'tar -xOf - "./$1/PG_VERSION"' sh "${backup_project}_postgres") && [ "$(cat "$work/read")" = 0 ] &&
         printf '%s\n' "$backup_pg" | grep -qxE '[0-9]+' ||
         refuse "Couldn't read which Postgres version the backup's database is from."
     fi
@@ -933,10 +973,14 @@ case "${1:-}" in
       left=$(printf '%s\n' "$remaining" | grep -xE 'gateway|bridge-.*') || left=''
       [ -z "$left" ] || { echo "Couldn't remove the containers of: $(echo $left). The data wasn't touched; run the restore again." >&2; exit 1; }
     fi
-    # load DIR VOLUMES MANIFEST: empties each volume and fills it from DIR's archive, then
-    # checks every one against the manifest's count of entries and bytes.
+    # load DIR VOLUMES MANIFEST SOURCE: empties each volume and fills it from DIR's archive, then
+    # checks every one against the manifest's count of entries and bytes. VOLUMES are the
+    # archive's names, of project SOURCE; each is loaded into this project's volume of the same
+    # kind (<project>_<volume>), mounted where the archive's name points, so a backup of another
+    # project fills this one's.
     load() {
-      for volume in $2; do
+      for source_volume in $2; do
+        volume="${project}_${source_volume#"${4}_"}"
         # A volume it makes carries this restore's ID. Docker's create succeeds on a name that's
         # taken, so with no install what's checked is the label, after: a volume someone else made
         # meanwhile (or ever) isn't this restore's to empty.
@@ -949,7 +993,7 @@ case "${1:-}" in
         fi
       done
       mounts=''
-      for volume in $2; do mounts="$mounts -v $volume:/volumes/$volume"; done
+      for source_volume in $2; do mounts="$mounts -v ${project}_${source_volume#"${4}_"}:/volumes/$source_volume"; done
       want=$(printf '%s\n' "$3" | grep '^volume ' | sort)
       # shellcheck disable=SC2016,SC2086 # expanded in the container; $mounts is a list of -v options
       got=$( { stream "$1"; echo "$?" >"$work/load"; } |
@@ -969,7 +1013,7 @@ case "${1:-}" in
     }
     # shellcheck disable=SC2086 # one volume per word, on one line
     echo "Restoring the volumes: $(echo $volumes)"
-    if ! load "$source_dir" "$volumes" "$manifest_text"; then
+    if ! load "$source_dir" "$volumes" "$manifest_text" "$backup_project"; then
       # The gate stays until the copy from before is back and checked.
       [ -n "$recovery" ] || { echo "Restoring the volumes failed partway (above). Run the restore again." >&2; exit 1; }
       echo "Restoring the volumes failed partway (above); putting back the server as it was, from $recovery." >&2
@@ -979,7 +1023,7 @@ case "${1:-}" in
         docker run --rm -i --sig-proxy=false --log-driver none --entrypoint sh "$tool" -c \
           'mkdir /out && tar -xf - -C /out "./$1" && cat "/out/$1"' sh "$manifest") && [ "$(cat "$work/read")" = 0 ] &&
         back_volumes=$(printf '%s\n' "$back_manifest" | sed -n 's/^volume \([^ ]*\) [0-9]* [0-9]*$/\1/p') &&
-        load "$recovery" "$back_volumes" "$back_manifest" ||
+        load "$recovery" "$back_volumes" "$back_manifest" "$project" ||
         { echo "Putting it back failed too: deploy/trioditis restore $recovery tries again. Until then nothing that sends starts." >&2; exit 1; }
       # The data is as it was when the server stopped for this restore, so there's nothing to
       # settle: the gate comes off, and deploy/.env goes back as it was.
@@ -993,8 +1037,10 @@ case "${1:-}" in
     # halves, the same ones) and any setting the operator added by hand, which backups leave out.
     if [ "$fresh" = 1 ]; then keys_from=$key_file_text; else keys_from=$env_text; fi
     # RESTORE_PENDING stays set, for the installer to clear once it has settled the sends.
-    new_text=$(printf '%s\n' "$backup_env" | grep -vE "^($private_keys|RESTORE_PENDING|RESTORE_ID)=" || true)
+    # The project is this one's: the backup's own, or the one --project names.
+    new_text=$(printf '%s\n' "$backup_env" | grep -vE "^($private_keys|RESTORE_PENDING|RESTORE_ID|COMPOSE_PROJECT_NAME)=" || true)
     new_text="$new_text
+COMPOSE_PROJECT_NAME=$project
 RESTORE_PENDING=$backup_at
 RESTORE_ID=$restore_id"
     for name in BRIDGE_PRIVATE_KEY AGENT_ACCESS_PRIVATE_KEY BACKUP_KEY; do
@@ -1020,7 +1066,7 @@ $name=$(value_in "$name" "$env_text")"
     # The installer starts the server: it builds this version's images, settles the restored
     # sends before the gateway starts, and checks everything is healthy.
     echo "Starting the restored server"
-    if ! "$here/install/install.sh" --no-setup-link; then
+    if ! "$here/install/install.sh" --no-setup-link "$@"; then
       echo "The data and settings are the backup's, but the server didn't start (above). Fix the cause and run deploy/install/install.sh, which settles the restored sends before it starts anything that sends." >&2
       [ -z "$recovery" ] || echo "To go back to the server as it was: deploy/trioditis restore $recovery" >&2
       exit 1
