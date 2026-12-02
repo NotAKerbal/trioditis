@@ -137,26 +137,34 @@ done
   check ok "and the options it was given before" || check fail "and the options it was given before"
 
 # --prepare-only --no-runtime: another address prepared while the server (serving deploy/runtime)
-# still runs leaves deploy/runtime exactly as it was.
+# still runs leaves deploy/runtime exactly as it was: no file in it is written again, even with
+# the same contents (deploy/runtime/version is this same commit's).
 cp -a "$work/checkout/deploy/runtime" "$work/runtime.before"
+touch "$work/before-prepare"
+sleep 1
 # shellcheck disable=SC2086
 STUB_FAIL=1 install --prepare-only --no-runtime $(echo "$edge_options" | sed 's|https://chat.example.com|https://moved.example.com|') &&
   [ ! -s "$log" ] && [ "$(value PUBLIC_URL)" = https://moved.example.com ] && diff -r "$work/runtime.before" "$work/checkout/deploy/runtime" >/dev/null &&
-  [ "$(stat -c %Y "$work/checkout/deploy/runtime/config.json")" = "$(stat -c %Y "$work/runtime.before/config.json")" ] &&
+  [ -z "$(find "$work/checkout/deploy/runtime" -newer "$work/before-prepare")" ] &&
   check ok "--prepare-only --no-runtime saves another address, leaving deploy/runtime as it was, with no Docker call" ||
   check fail "--prepare-only --no-runtime leaves deploy/runtime as it was ($(tail -1 "$work/out"); $(cat "$log"))"
-rm -rf "$work/runtime.before"
-# shellcheck disable=SC2086
-STUB_EDGE=apps-chat install $(echo "$edge_options" | sed 's|https://chat.example.com|https://moved.example.com|') || true
+rm -rf "$work/runtime.before" "$work/before-prepare"
+# The run that starts it, with no options but the setup link's: everything it needs is the
+# prepared settings (the new address, the edge, the proxy), and it writes deploy/runtime from them.
+STUB_EDGE=apps-chat install --no-setup-link || true
 grep -q '"convexUrl": "https://moved.example.com/convex"' "$work/checkout/deploy/runtime/config.json" &&
-  check ok "the run that starts it writes deploy/runtime (--no-runtime isn't kept)" || check fail "the run that starts it writes deploy/runtime ($(tail -1 "$work/out"))"
-# With no install yet, it makes no deploy/runtime at all.
+  grep -q '^docker build' "$log" && [ "$(value PROXY_URL)" = https://moved.example.com ] &&
+  [ "$(value INSTALL_EDGE_NETWORK)" = apps-chat ] && [ "$(value INSTALL_PROXY_ADDRESS)" = 192.168.0.10 ] &&
+  [ "$(value CADDY_TRUSTED_PROXIES)" = '172.30.0.0/16 fd00:1::/64 192.168.0.10/32' ] &&
+  check ok "the run that starts it, from the prepared settings alone, writes deploy/runtime and builds (--no-runtime isn't kept)" ||
+  check fail "the run that starts it, from the prepared settings alone, writes deploy/runtime and builds ($(tail -1 "$work/out"))"
+# With no install yet, it makes no deploy/runtime at all (the fixture's queue included).
 checkout
 # shellcheck disable=SC2086
-STUB_FAIL=1 install --prepare-only --no-runtime $edge_options && [ ! -s "$log" ] && [ -n "$(value BRIDGE_PRIVATE_KEY)" ] &&
-  [ ! -e "$work/checkout/deploy/runtime" ] &&
-  check ok "with no install yet, --prepare-only --no-runtime writes deploy/.env and no deploy/runtime" ||
-  check fail "with no install yet, --prepare-only --no-runtime writes deploy/.env and no deploy/runtime ($(tail -1 "$work/out"))"
+STUB_FAIL=1 install --prepare-only --no-runtime $edge_options --networks whatsapp,fixture && [ ! -s "$log" ] && [ -n "$(value BRIDGE_PRIVATE_KEY)" ] &&
+  [ "$(value INSTALL_NETWORKS)" = whatsapp,fixture ] && [ ! -e "$work/checkout/deploy/runtime" ] &&
+  check ok "with no install yet, --prepare-only --no-runtime writes deploy/.env and no deploy/runtime, the fixture's queue included" ||
+  check fail "with no install yet, --prepare-only --no-runtime writes deploy/.env and no deploy/runtime ($(tail -1 "$work/out"); $(value INSTALL_NETWORKS))"
 checkout
 if install --no-runtime --host 127.0.0.1 --no-updater; then status=0; else status=$?; fi
 [ "$status" != 0 ] && grep -q -- "--no-runtime goes with --prepare-only" "$work/out" && [ ! -e "$work/checkout/deploy/.env" ] && [ ! -s "$log" ] &&
