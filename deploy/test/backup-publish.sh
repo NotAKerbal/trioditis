@@ -390,8 +390,7 @@ fi
 
 # Into a directory it makes, nested, with spaces in its names: the backup's files, then the
 # filesystem they're on (sync -f, which reaches every directory involved without opening one),
-# are flushed before deploy/.last-backup names it; if the flush fails, the backup fails and
-# deploy/.last-backup still names the one before. A stub sync, first on PATH, records its calls,
+# are flushed before deploy/.last-backup names it. A stub sync, first on PATH, records its calls,
 # fails to open any directory under the backups (as on a disk whose directories can't be read),
 # and fails sync -f when asked to.
 mkdir -p "$root/syncstub"
@@ -416,12 +415,23 @@ if PATH="$root/syncstub:$PATH" trioditis backup "$spaced" >"$root/spaced.out" 2>
 else
   check fail "a backup into new nested directories with spaces in their names succeeds ($(tail -2 "$root/spaced.out"))"
 fi
+# If the destination won't flush, a backup is published as it always was, with a warning; an
+# update's own backup (TRIODITIS_UPDATE_BACKUP=1) fails instead, and deploy/.last-backup still
+# names the one before.
+if PATH="$root/syncstub:$PATH" STUB_SYNCFS_FAIL=1 trioditis backup "$backups/flush fails/x" >"$root/flush.out" 2>&1; then
+  published=$(sed -n 's/^Backed up project [^ ]* to \(.*\) (archive\.enc.*/\1/p' "$root/flush.out")
+  grep -q "couldn't flush the backup" "$root/flush.out" && [ "$(sed -n 's/^path=//p' "$root/deploy/.last-backup")" = "$published" ] &&
+    check ok "a backup whose flush fails is published as before, with a warning" ||
+    check fail "a backup whose flush fails is published as before, with a warning"
+else
+  check fail "a backup whose flush fails is published as before ($(tail -1 "$root/flush.out"))"
+fi
 cp "$root/deploy/.last-backup" "$root/last.before.flush"
-PATH="$root/syncstub:$PATH" STUB_SYNCFS_FAIL=1 trioditis backup "$backups/flush fails/x" >/dev/null 2>&1 &&
-  check fail "a backup whose flush fails fails" ||
+PATH="$root/syncstub:$PATH" STUB_SYNCFS_FAIL=1 TRIODITIS_UPDATE_BACKUP=1 trioditis backup "$backups/flush fails/y" >/dev/null 2>&1 &&
+  check fail "an update's backup whose flush fails fails" ||
   { cmp -s "$root/deploy/.last-backup" "$root/last.before.flush" &&
-    check ok "a backup whose flush fails fails, and deploy/.last-backup still names the one before" ||
-    check fail "a backup whose flush fails leaves deploy/.last-backup alone"; }
+    check ok "an update's backup whose flush fails fails, and deploy/.last-backup still names the one before" ||
+    check fail "an update's backup whose flush fails leaves deploy/.last-backup alone"; }
 
 # Beneath a directory that can be searched but not read (as /home often is for other users): the
 # flush never needs to read the directories above the backup's own.

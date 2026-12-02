@@ -590,15 +590,20 @@ case "${1:-}" in
     work=''
     reserved=''
     published=$name
-    # On disk before it's reported, so a caller that records it (update --to) and then changes the
-    # data never holds a record of a backup a power cut took away: the files, then the directories
-    # that name them.
-    # Then the whole filesystem they're on (syncfs, through one of them), which reaches the
-    # backup's directory, its entry in the destination and any directory mkdir made for it, all
-    # without opening a directory: any of them may be writable and searchable but not readable (a
-    # home directory's parent, or a FAT disk mounted with a directory mask).
-    sync "$name/archive.enc" "$name/secrets.env.enc" "$name/backup.info" && sync -f "$name/archive.enc" ||
-      { echo "Couldn't flush the backup to disk in $dir." >&2; exit 1; }
+    # Flushed to disk before it's reported: the files, then the whole filesystem they're on (syncfs,
+    # through one of them), which reaches the backup's directory, its entry in the destination and
+    # any directory mkdir made for it, all without opening a directory (any may be unreadable). An
+    # update's own backup (update.sh, TRIODITIS_UPDATE_BACKUP=1) must be: the update records it and
+    # goes on to change the data, so a backup a power cut could take away fails it. Any other
+    # backup is published as it always was if the destination won't flush (some network shares
+    # refuse it), with a warning.
+    if ! { sync "$name/archive.enc" "$name/secrets.env.enc" "$name/backup.info" && sync -f "$name/archive.enc"; }; then
+      if [ "${TRIODITIS_UPDATE_BACKUP:-}" = 1 ]; then
+        echo "Couldn't flush the backup to disk in $dir, so the update can't rely on it." >&2
+        exit 1
+      fi
+      echo "warning: couldn't flush the backup to disk in $dir; it's published, but a power cut before the system writes it out could lose it." >&2
+    fi
     # The last backup of this install, for the installer: an upgrade that changes the database
     # images wants one made at the version it upgrades from. Written whole and flushed
     # (lifecycle.sh, marker_write); a failure here is the installer's to notice, as before.
