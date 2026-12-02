@@ -444,6 +444,9 @@ ln -s "$backups/not-mounted/backups" "$backups/offsite"
 trioditis backup "$backups/offsite/server" >/dev/null 2>&1 && check fail "a destination through a link that leads nowhere is refused" ||
   { [ ! -e "$backups/not-mounted" ] && check ok "a destination through a link that leads nowhere is refused, nothing made where it points" ||
     check fail "a destination through a link that leads nowhere is refused, nothing made where it points"; }
+(cd "$backups" && trioditis backup missing/../offsite/server >/dev/null 2>&1) && check fail "and behind a name that isn't there and '..'" ||
+  { [ ! -e "$backups/not-mounted" ] && [ ! -e "$backups/missing" ] && check ok "and behind a name that isn't there and '..'" ||
+    check fail "and behind a name that isn't there and '..'"; }
 (cd "$backups" && trioditis backup offsite/server >/dev/null 2>&1) && check fail "and given as a relative path too" ||
   { [ ! -e "$backups/not-mounted" ] && check ok "and given as a relative path too" || check fail "and given as a relative path too"; }
 

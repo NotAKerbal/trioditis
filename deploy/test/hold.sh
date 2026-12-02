@@ -170,7 +170,9 @@ for case in "x25519:$x25519" "P-256:$p256" "1024-bit RSA:$rsa_short" 'RSA with a
   "RSA with a 34-bit exponent:{\"kty\":\"RSA\",\"n\":\"$rsa_n\",\"e\":\"AgAAAAE\"}" \
   "RSA with stray bits in its exponent (AQF, read as 257):{\"kty\":\"RSA\",\"n\":\"$rsa_n\",\"e\":\"AQF\"}" \
   "RSA for another algorithm:$(printf '%s' "$rsa" | sed 's/^{/{"alg":"PS256",/')"; do
-  out=$(STUB_JWKS="{\"keys\":[${case#*:}]}
+  # Each with a kid, so it's the key itself that fails, not a missing ID.
+  key=$(printf '%s' "${case#*:}" | sed 's/^{/{"kid":"x",/')
+  out=$(STUB_JWKS="{\"keys\":[$key]}
 200" TRIODITIS_JWKS_TRIES=1 stubbed jwks-check 2>&1) && check fail "jwks-check fails on a ${case%%:*} key the backend can't check with" ||
     check ok "jwks-check fails on a ${case%%:*} key the backend can't check with"
 done

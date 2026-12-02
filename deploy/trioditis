@@ -340,30 +340,41 @@ case "${1:-}" in
     # anything is made.
     case "$2" in *'
 '*) echo "The backup directory's path has a newline in it; pick another." >&2; exit 2 ;; esac
-    # A link on the way that leads nowhere (an unmounted disk, say) is refused, rather than
-    # followed to make its target on whatever filesystem holds that path.
-    dangling_prefix=''
-    case "$2" in /*) dangling_prefix=/ ;; esac
+    # The destination resolved the way mkdir will walk it, one name at a time from where it starts
+    # (/, or here): '..' goes to the parent of where the walk has got to, and each link on the way
+    # is followed to what it points at, which must be there. A link that leads nowhere (a disk not
+    # mounted, say) is refused, rather than followed to make its target on whatever filesystem
+    # holds that path.
+    case "$2" in /*) planned=/ ;; *) planned=$(pwd -P) ;; esac
     set -f
     old_ifs=$IFS
     IFS=/
     for part in $2; do
-      [ -n "$part" ] || continue
-      case "$dangling_prefix" in '') dangling_prefix=$part ;; */) dangling_prefix=$dangling_prefix$part ;; *) dangling_prefix=$dangling_prefix/$part ;; esac
-      if [ -L "$dangling_prefix" ] && [ ! -e "$dangling_prefix" ]; then
-        IFS=$old_ifs
-        echo "$dangling_prefix is a link to something that isn't there (a disk not mounted?), so nothing was backed up." >&2
-        exit 2
-      fi
+      IFS=$old_ifs
+      case "$part" in
+        '' | .) ;;
+        ..)
+          planned=${planned%/*}
+          [ -n "$planned" ] || planned=/
+          ;;
+        *)
+          next=${planned%/}/$part
+          if [ -L "$next" ]; then
+            [ -e "$next" ] ||
+              { echo "$next is a link to something that isn't there (a disk not mounted?), so nothing was backed up." >&2; exit 2; }
+            next=$(realpath -e -- "$next" && echo x) || { echo "Can't resolve $next." >&2; exit 2; }
+            next=${next%x}
+            next=${next%'
+'}
+          fi
+          planned=$next
+          ;;
+      esac
+      IFS=/
     done
     IFS=$old_ifs
     set +f
-    # Resolved with any newline it ends in kept (command substitution would drop it), and checked
-    # again: a link on the way can lead somewhere with a newline in its name.
-    planned=$(realpath -m -- "$2" && echo x) || { echo "Can't resolve $2." >&2; exit 2; }
-    planned=${planned%x}
-    planned=${planned%'
-'}
+    # Where it ends up must have no newline in it (the directories made are listed one per line).
     case "$planned" in *'
 '*) echo "The backup directory resolves to a path with a newline in it; pick another." >&2; exit 2 ;; esac
     outside "$planned"
