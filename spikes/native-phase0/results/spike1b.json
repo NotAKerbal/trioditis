@@ -1,0 +1,99 @@
+{
+  "convexUrl": "http://127.0.0.1:3320",
+  "at": "2026-12-04T17:55:18.760Z",
+  "expiredBy": {
+    "4": "accepted",
+    "5": "accepted",
+    "6": "refused",
+    "7": "refused",
+    "8": "refused",
+    "9": "refused",
+    "10": "refused",
+    "11": "refused",
+    "12": "refused"
+  },
+  "iatAhead": {
+    "4": "accepted",
+    "5": "accepted",
+    "6": "refused",
+    "7": "refused",
+    "8": "refused",
+    "9": "refused",
+    "10": "refused",
+    "12": "refused",
+    "15": "refused",
+    "20": "refused",
+    "29": "refused"
+  },
+  "nbfAhead": {
+    "4": "accepted",
+    "5": "accepted",
+    "6": "refused",
+    "7": "refused",
+    "8": "refused",
+    "9": "refused",
+    "10": "refused",
+    "12": "refused",
+    "15": "refused",
+    "20": "refused",
+    "29": "refused"
+  },
+  "verifyStep": {
+    "valid": {
+      "kid": "s-msjJeOiE",
+      "lifetime": 60,
+      "ms": 0,
+      "ok": true
+    },
+    "replay": {
+      "ok": false,
+      "reason": "replayed"
+    },
+    "otherOp": {
+      "ok": false,
+      "reason": "op"
+    },
+    "otherSignIn": {
+      "ok": false,
+      "reason": "not this sign-in"
+    },
+    "sessionTokenAsStep": {
+      "ms": 0,
+      "ok": false,
+      "reason": "no applicable key found in the JSON Web Key Set"
+    },
+    "signedWithSessionKey": {
+      "ms": 0,
+      "ok": false,
+      "reason": "signature verification failed"
+    },
+    "typJWT": {
+      "ms": 0,
+      "ok": false,
+      "reason": "unexpected \"typ\" JWT header value"
+    },
+    "expired45s": {
+      "ms": 0,
+      "ok": false,
+      "reason": "\"exp\" claim timestamp check failed"
+    }
+  },
+  "verifySession": {
+    "valid": {
+      "ok": true,
+      "sameAsCaller": true
+    },
+    "typJWT": {
+      "ok": false,
+      "reason": "unexpected \"typ\" JWT header value"
+    },
+    "typStep": {
+      "ok": false,
+      "reason": "unexpected \"typ\" JWT header value"
+    },
+    "iatOld300": {
+      "ok": false,
+      "reason": "\"iat\" claim timestamp check failed (too far in the past)"
+    }
+  }
+}

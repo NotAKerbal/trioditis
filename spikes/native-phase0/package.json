@@ -1,0 +1,11 @@
+{
+  "name": "trioditis-native-phase0-spikes",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "description": "ADR 0016 (Trioditis v2) phase 0 spikes: Core tokens through customJwt, leases. Not part of the workspace.",
+  "dependencies": {
+    "convex": "1.50.0",
+    "jose": "6.2.17"
+  }
+}

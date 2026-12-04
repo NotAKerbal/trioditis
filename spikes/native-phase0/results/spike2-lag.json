@@ -1,0 +1,29 @@
+{
+  "lagSequential": {
+    "missed": 0,
+    "totalMs": {
+      "n": 30,
+      "min": 39,
+      "p50": 60,
+      "p90": 76,
+      "max": 87,
+      "mean": 61
+    },
+    "schedulerMs": {
+      "n": 30,
+      "min": 7,
+      "p50": 12,
+      "p90": 17,
+      "max": 26,
+      "mean": 12
+    },
+    "runToClientMs": {
+      "n": 30,
+      "min": 32,
+      "p50": 50,
+      "p90": 61,
+      "max": 64,
+      "mean": 49
+    }
+  }
+}

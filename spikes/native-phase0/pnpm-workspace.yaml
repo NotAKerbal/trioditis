@@ -1,0 +1,5 @@
+# Its own workspace root, so the spike installs apart from the repository's (no lockfile change
+# there). Run `pnpm install` in this folder.
+packages: []
+allowBuilds:
+  esbuild: true

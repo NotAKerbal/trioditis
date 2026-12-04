@@ -1,0 +1,131 @@
+{
+  "refresh": {
+    "seconds": 333,
+    "tokenFetches": 5,
+    "events": [
+      {
+        "t": 0,
+        "event": "fetchToken",
+        "forceRefreshToken": false
+      },
+      {
+        "t": 0,
+        "event": "fetchToken",
+        "forceRefreshToken": true
+      },
+      {
+        "t": 0,
+        "event": "onChange",
+        "ok": true
+      },
+      {
+        "t": 0,
+        "event": "onChange",
+        "ok": true
+      },
+      {
+        "t": 1,
+        "event": "claim",
+        "version": 1,
+        "changed": true
+      },
+      {
+        "t": 1,
+        "event": "claim",
+        "version": 2,
+        "changed": true
+      },
+      {
+        "t": 110,
+        "event": "fetchToken",
+        "forceRefreshToken": true
+      },
+      {
+        "t": 110,
+        "event": "onChange",
+        "ok": true
+      },
+      {
+        "t": 111,
+        "event": "claim",
+        "version": 3,
+        "changed": true
+      },
+      {
+        "t": 220,
+        "event": "fetchToken",
+        "forceRefreshToken": true
+      },
+      {
+        "t": 220,
+        "event": "onChange",
+        "ok": true
+      },
+      {
+        "t": 221,
+        "event": "claim",
+        "version": 4,
+        "changed": true
+      },
+      {
+        "t": 330,
+        "event": "fetchToken",
+        "forceRefreshToken": true
+      },
+      {
+        "t": 330,
+        "event": "onChange",
+        "ok": true
+      },
+      {
+        "t": 331,
+        "event": "claim",
+        "version": 5,
+        "changed": true
+      }
+    ],
+    "viewerStates": [
+      "signed-out",
+      "signed-in"
+    ],
+    "viewerTimeline": [
+      {
+        "t": 0,
+        "state": "signed-out"
+      },
+      {
+        "t": 1,
+        "state": "signed-in",
+        "version": 1
+      },
+      {
+        "t": 1,
+        "state": "signed-in",
+        "version": 2
+      },
+      {
+        "t": 111,
+        "state": "signed-in",
+        "version": 3
+      },
+      {
+        "t": 221,
+        "state": "signed-in",
+        "version": 4
+      },
+      {
+        "t": 331,
+        "state": "signed-in",
+        "version": 5
+      }
+    ],
+    "reconnects": 0,
+    "viewerUpdates": 6,
+    "counterUpdates": 23,
+    "counterLast": {
+      "t": 318,
+      "v": 21
+    },
+    "signedOutSeen": true
+  }
+}

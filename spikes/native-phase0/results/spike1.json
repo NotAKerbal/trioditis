@@ -1,0 +1,248 @@
+{
+  "convexUrl": "http://127.0.0.1:3320",
+  "at": "2026-12-04T17:54:41.754Z",
+  "cases": [
+    {
+      "name": "valid session token",
+      "http": "accepted",
+      "ws": "accepted"
+    },
+    {
+      "name": "valid, second key (rotation: not in JWKS)",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not decode token. The JWT's 'kid' (key ID) header doesn't match any key in the provider's JWKS, or the JWT signatur",
+      "ws": "refused"
+    },
+    {
+      "name": "typ JWT",
+      "http": "accepted",
+      "ws": "accepted"
+    },
+    {
+      "name": "typ absent",
+      "http": "accepted",
+      "ws": "accepted"
+    },
+    {
+      "name": "typ step (session aud and key)",
+      "http": "accepted",
+      "ws": "accepted"
+    },
+    {
+      "name": "kid absent",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not decode token. JWT may be missing a 'kid' (key ID) header.\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "kid unknown, signed by session key",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not decode token. The JWT's 'kid' (key ID) header doesn't match any key in the provider's JWKS, or the JWT signatur",
+      "ws": "refused"
+    },
+    {
+      "name": "kid known, wrong key (rogue)",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not decode token. The JWT's 'kid' (key ID) header doesn't match any key in the provider's JWKS, or the JWT signatur",
+      "ws": "refused"
+    },
+    {
+      "name": "key not in JWKS (unknown kid)",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not decode token. The JWT's 'kid' (key ID) header doesn't match any key in the provider's JWKS, or the JWT signatur",
+      "ws": "refused"
+    },
+    {
+      "name": "alg none",
+      "http": "refused: {\"code\":\"NoAuthProvider\",\"message\":\"No auth provider found matching the given token\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "iss wrong",
+      "http": "refused: {\"code\":\"NoAuthProvider\",\"message\":\"No auth provider found matching the given token\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "iss trailing slash",
+      "http": "accepted",
+      "ws": "accepted"
+    },
+    {
+      "name": "aud wrong (pass audience)",
+      "http": "refused: {\"code\":\"NoAuthProvider\",\"message\":\"No auth provider found matching the given token\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "aud step",
+      "http": "refused: {\"code\":\"NoAuthProvider\",\"message\":\"No auth provider found matching the given token\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "aud array incl. right one",
+      "http": "accepted",
+      "ws": "accepted"
+    },
+    {
+      "name": "aud absent",
+      "http": "refused: {\"code\":\"NoAuthProvider\",\"message\":\"No auth provider found matching the given token\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "sub absent",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not verify token claim. Check that the JWT contains valid claims and matches your auth provider configuration.\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "step token (step typ, aud, key)",
+      "http": "refused: {\"code\":\"NoAuthProvider\",\"message\":\"No auth provider found matching the given token\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "step token signed with session key",
+      "http": "refused: {\"code\":\"NoAuthProvider\",\"message\":\"No auth provider found matching the given token\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "step aud, session typ+key",
+      "http": "refused: {\"code\":\"NoAuthProvider\",\"message\":\"No auth provider found matching the given token\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "session aud, step key+typ",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not decode token. The JWT's 'kid' (key ID) header doesn't match any key in the provider's JWKS, or the JWT signatur",
+      "ws": "refused"
+    },
+    {
+      "name": "expired 1s ago",
+      "http": "accepted",
+      "ws": "refused"
+    },
+    {
+      "name": "expired 5s ago",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token expired 6 seconds ago\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "expired 10s ago",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token expired 11 seconds ago\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "expired 30s ago",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token expired 30 seconds ago\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "expired 59s ago",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token expired 59 seconds ago\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "expired 61s ago",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token expired 61 seconds ago\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "expired 90s ago",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token expired 90 seconds ago\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "expired 120s ago",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token expired 120 seconds ago\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "expired 300s ago",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token expired 300 seconds ago\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "iat 5s in the future",
+      "http": "accepted",
+      "ws": "accepted"
+    },
+    {
+      "name": "iat 30s in the future",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token will be valid in 30 seconds\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "iat 60s in the future",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token will be valid in 60 seconds\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "iat 61s in the future",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token will be valid in 61 seconds\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "iat 120s in the future",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token will be valid in 120 seconds\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "iat 300s in the future",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token will be valid in 300 seconds\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "iat 3600s in the future",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token will be valid in 3600 seconds\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "nbf 30s in the future",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token will be valid in 30 seconds\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "nbf 120s in the future",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token will be valid in 120 seconds\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "lifetime 1 h",
+      "http": "accepted",
+      "ws": "accepted"
+    },
+    {
+      "name": "lifetime 1 year",
+      "http": "accepted",
+      "ws": "accepted"
+    },
+    {
+      "name": "exp absent",
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not verify token claim. Check that the JWT contains valid claims and matches your auth provider configuration.\"}",
+      "ws": "refused"
+    },
+    {
+      "name": "iat absent",
+      "http": "accepted",
+      "ws": "accepted"
+    }
+  ],
+  "exposedIdentity": {
+    "auth_time": 1796406888,
+    "cred": [
+      "X1jhOr91K704mlPkWAojjQ",
+      "VtknwuR4eBQsA0AhSTErog"
+    ],
+    "gen": 3,
+    "issuer": "http://localhost:19180",
+    "rep": 1,
+    "role": "member",
+    "sid": "<string>",
+    "subject": "<string>",
+    "tokenIdentifier": "<string>"
+  },
+  "exposedTypes": {
+    "auth_time": "number",
+    "cred": "array",
+    "gen": "number",
+    "issuer": "string",
+    "rep": "number",
+    "role": "string",
+    "sid": "string",
+    "subject": "string",
+    "tokenIdentifier": "string"
+  },
+  "credRoundTrip": "array of strings",
+  "typVisible": false
+}

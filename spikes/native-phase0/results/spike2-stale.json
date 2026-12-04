@@ -1,0 +1,22 @@
+{
+  "staleToken": {
+    "tokenExpiresAtS": 19,
+    "events": [
+      {
+        "t": 0.1,
+        "type": "QueryUpdated",
+        "value": "signed-in"
+      },
+      {
+        "t": 10.1,
+        "type": "QueryUpdated",
+        "value": "signed-in"
+      }
+    ],
+    "close": {
+      "t": 20.2,
+      "code": 1006,
+      "reason": ""
+    }
+  }
+}
