@@ -234,7 +234,7 @@ export const pruneStepTokens = internalMutation({
 })
 
 /**
- * Test stacks only (`TRIODITIS_TEST_PROBES` includes `step`): redeems a step token for `op` and
+ * Test stacks only (lib/coreIdentity.ts' `probeOn('step')`): redeems a step token for `op` and
  * `ctx` as a privileged call would, and does nothing else. Phase 1's later slices replace it with
  * the real calls (setup, enroll, unlock, …), which redeem the same way.
  */

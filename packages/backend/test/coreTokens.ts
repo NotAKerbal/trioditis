@@ -6,7 +6,8 @@ import type { T } from './setup'
 // A stand-in for a household Core's Messages token minting (ADR 0016 of the v2 repository, §1),
 // for tests: keys made here, tokens of the shapes Core makes, and broken ones.
 
-export const ISSUER = 'https://home.trioditis.test'
+// A test stack's Core: plain HTTP on loopback, as the m1a stack's is (the probes need one).
+export const ISSUER = 'http://localhost:19980'
 
 type Key = { kid: string; privateKey: CryptoKey; publicJwk: Record<string, unknown> }
 
@@ -39,6 +40,13 @@ export function coreMode(keys: Keys, rep = 1) {
   process.env.TRIODITIS_CORE_STEP_JWKS = dataUri([keys.step])
   process.env.TRIODITIS_RESTORE_EPOCH = String(rep)
   delete process.env.TRIODITIS_TEST_PROBES
+  delete process.env.TRIODITIS_TEST_STACK
+}
+
+/** A test stack's probes (lib/coreIdentity.ts' probeOn): the list, and the stack's own marker. */
+export function testProbes(list: string) {
+  process.env.TRIODITIS_TEST_STACK = '1'
+  process.env.TRIODITIS_TEST_PROBES = list
 }
 
 export function localMode() {
@@ -48,6 +56,7 @@ export function localMode() {
   delete process.env.TRIODITIS_CORE_STEP_JWKS
   delete process.env.TRIODITIS_RESTORE_EPOCH
   delete process.env.TRIODITIS_TEST_PROBES
+  delete process.env.TRIODITIS_TEST_STACK
 }
 
 let counter = 0

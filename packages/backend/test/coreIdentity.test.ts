@@ -13,6 +13,7 @@ import {
   newSid,
   person,
   signInCore,
+  testProbes,
 } from './coreTokens'
 
 // Core identity (ADR 0016 of the v2 repository, §1–2): claim, the bearer binding of every call,
@@ -37,6 +38,25 @@ async function claimRefused(t: ReturnType<typeof setup>, token: string, claims: 
     return refusal(error) ?? String(error)
   }
   return 'accepted'
+}
+
+/**
+ * Each case fixes its own `iat` and `exp` from one `now`, so none can depend on when it was minted.
+ * The tables run twice: as the clock is, and with a second boundary passing between taking `now`
+ * and minting (the clock running from 5 ms before one), which made a 121 s token mint as 120 s
+ * before every lifetime and skew case named both ends.
+ */
+const CLOCKS: [string, string | null][] = [
+  ['the clock as it is', null],
+  ['a second boundary passing meanwhile', '2026-12-04T12:00:00.995Z'],
+]
+async function startClock(at: string | null) {
+  if (at === null) return Math.floor(Date.now() / 1000)
+  vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true })
+  vi.setSystemTime(new Date(at))
+  const now = Math.floor(Date.now() / 1000)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  return now
 }
 
 describe('coreIdentity.claim', () => {
@@ -78,9 +98,9 @@ describe('coreIdentity.claim', () => {
     expect(members).toHaveLength(2)
   })
 
-  it('refuses every token Convex would accept but Core never makes', async () => {
+  it.each(CLOCKS)('refuses every token Convex would accept but Core never makes (%s)', async (_, at) => {
     const t = setup()
-    const now = Math.floor(Date.now() / 1000)
+    const now = await startClock(at)
     const cases: [string, Parameters<typeof mint>[1], string][] = [
       ['typ JWT', { header: { typ: 'JWT' } }, 'ERR_JWT_CLAIM_VALIDATION_FAILED typ'],
       ['typ absent', { header: { typ: undefined } }, 'ERR_JWT_CLAIM_VALIDATION_FAILED typ'],
@@ -91,9 +111,9 @@ describe('coreIdentity.claim', () => {
       ['the step key', { key: 'step' }, 'ERR_JWKS_NO_MATCHING_KEY'],
       ['an audience array', { claims: { aud: ['trioditis:messages', 'x'] } }, 'aud not one string'],
       ['the trailing-slash issuer', { claims: { iss: `${ISSUER}/` } }, 'ERR_JWT_CLAIM_VALIDATION_FAILED iss'],
-      ['iat absent', { claims: { iat: undefined } }, 'ERR_JWT_CLAIM_VALIDATION_FAILED iat'],
-      ['a lifetime of 121 s', { claims: { exp: now + 121 } }, 'lifetime'],
-      ['a lifetime of a year', { claims: { exp: now + 365 * 86400 } }, 'lifetime'],
+      ['iat absent', { claims: { iat: undefined, exp: now + 120 } }, 'ERR_JWT_CLAIM_VALIDATION_FAILED iat'],
+      ['a lifetime of 121 s', { claims: { iat: now, exp: now + 121 } }, 'lifetime'],
+      ['a lifetime of a year', { claims: { iat: now, exp: now + 365 * 86400 } }, 'lifetime'],
       ['iat 30 s ahead', { claims: { iat: now + 30, exp: now + 120 } }, 'ERR_JWT_CLAIM_VALIDATION_FAILED iat'],
       ['tid absent', { claims: { tid: undefined } }, 'ERR_JWT_CLAIM_VALIDATION_FAILED tid'],
       ['tid not the jti', { claims: { tid: 'tttttttttttttttttttttt' } }, 'tid is not the jti'],
@@ -144,8 +164,8 @@ describe('the bearer binding', () => {
       'well-formed, never claimed': {},
       'well-formed, owner, never claimed': { role: 'owner' },
       'typ JWT': {},
-      'iat absent': { iat: undefined },
-      'a year long': { exp: now + 365 * 86400 },
+      'iat absent': { iat: undefined, exp: now + 120 },
+      'a year long': { iat: now, exp: now + 365 * 86400 },
       'an audience array': { aud: ['trioditis:messages'] },
       'no tid': { tid: undefined },
     }
@@ -238,7 +258,7 @@ describe('leases', () => {
 
   it('refuses writes at the lease’s end even while the scheduler is stalled', async () => {
     vi.useFakeTimers()
-    process.env.TRIODITIS_TEST_PROBES = 'stall-expiry'
+    testProbes('stall-expiry')
     const t = setup()
     const sam = await signInCore(t, keys)
     await sam.as.mutation(api.preferences.set, { sidebarLayout: 'simple' })
@@ -268,7 +288,7 @@ describe('leases', () => {
 
 describe('step tokens', () => {
   beforeEach(() => {
-    process.env.TRIODITIS_TEST_PROBES = 'step'
+    testProbes('step')
   })
 
   async function redeem(as: ReturnType<typeof caller>, token: string, op = 'unlock', ctx?: string) {
@@ -280,10 +300,10 @@ describe('step tokens', () => {
     }
   }
 
-  it('redeems once, for its own op, ctx and lease only', async () => {
+  it.each(CLOCKS)('redeems once, for its own op, ctx and lease only (%s)', async (_, at) => {
     const t = setup()
+    const now = await startClock(at)
     const sam = await signInCore(t, keys)
-    const now = Math.floor(Date.now() / 1000)
     const step = (claims: Record<string, unknown> = {}, opts: Partial<Parameters<typeof mint>[1]> = {}) =>
       mint(keys, { kind: 'step', person: sam.who, claims: { op: 'unlock', ...claims }, ...opts })
 
@@ -295,9 +315,9 @@ describe('step tokens', () => {
     const cases: [string, Promise<{ token: string; claims: Record<string, unknown> }>, string, string | null][] = [
       ['another op', step(), 'send', null],
       ['another ctx', step(), 'unlock', newCtx()],
-      ['61 s long', step({ exp: now + 61 }), 'unlock', null],
-      ['an hour long', step({ exp: now + 3600 }), 'unlock', null],
-      ['iat missing', step({ iat: undefined }), 'unlock', null],
+      ['61 s long', step({ iat: now, exp: now + 61 }), 'unlock', null],
+      ['an hour long', step({ iat: now, exp: now + 3600 }), 'unlock', null],
+      ['iat missing', step({ iat: undefined, exp: now + 60 }), 'unlock', null],
       ['iat 30 s ahead', step({ iat: now + 30, exp: now + 60 }), 'unlock', null],
       ['expired 7 s', step({ iat: now - 67, exp: now - 7 }), 'unlock', null],
       ['typ JWT', step({}, { header: { typ: 'JWT' } }), 'unlock', null],
@@ -344,13 +364,48 @@ describe('step tokens', () => {
     expect(await redeem(sam.as, late.token, 'unlock', late.claims.ctx as string)).toBe('caller: no lease')
   })
 
-  it('isn’t offered without the test probe', async () => {
-    delete process.env.TRIODITIS_TEST_PROBES
+  it('isn’t offered unless the probe, the test stack’s marker and a loopback Core all say so', async () => {
+    const offered = async (iss: string) => {
+      const t = setup()
+      process.env.TRIODITIS_CORE_ISSUER = iss
+      const sam = await signInCore(t, keys, person(), { iss })
+      const step = await mint(keys, { kind: 'step', person: sam.who, claims: { iss } })
+      try {
+        await sam.as.mutation(api.coreIdentity.probeStep, {
+          token: step.token,
+          op: 'unlock',
+          ctx: step.claims.ctx as string,
+        })
+        return true
+      } catch (error) {
+        expect(String(error)).toMatch(/notAvailable/)
+        return false
+      }
+    }
+    expect(await offered(ISSUER)).toBe(true)
+    delete process.env.TRIODITIS_TEST_STACK
+    expect(await offered(ISSUER), 'no marker').toBe(false)
+    testProbes('step')
+    process.env.TRIODITIS_TEST_STACK = 'yes'
+    expect(await offered(ISSUER), 'another marker').toBe(false)
+    testProbes('stall-expiry')
+    expect(await offered(ISSUER), 'another probe').toBe(false)
+    testProbes('step')
+    expect(await offered('https://home.trioditis.test'), 'a household Core').toBe(false)
+    expect(await offered('http://homev2.example:8080'), 'a Core off loopback').toBe(false)
+    expect(await offered('http://localhost.example'), 'not loopback').toBe(false)
+  })
+})
+
+describe('the stall probe', () => {
+  it('deletes the lease anyway without the test stack’s marker', async () => {
+    vi.useFakeTimers()
+    testProbes('stall-expiry')
+    delete process.env.TRIODITIS_TEST_STACK
     const t = setup()
-    const sam = await signInCore(t, keys)
-    const step = await mint(keys, { kind: 'step', person: sam.who })
-    await expect(
-      sam.as.mutation(api.coreIdentity.probeStep, { token: step.token, op: 'unlock', ctx: step.claims.ctx as string }),
-    ).rejects.toThrow(/notAvailable/)
+    await signInCore(t, keys)
+    vi.advanceTimersByTime(126_000)
+    await t.finishAllScheduledFunctions(vi.runAllTimers)
+    expect(await t.run((ctx) => ctx.db.query('coreLeases').collect())).toEqual([])
   })
 })

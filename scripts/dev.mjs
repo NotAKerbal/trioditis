@@ -243,6 +243,9 @@ try {
     AGENT_ACCESS_PUBLIC_KEY: secrets.AGENT_ACCESS_PUBLIC_KEY,
     // Messages' own accounts: Core identity off (packages/backend/convex/auth.config.ts).
     ...LOCAL_IDENTITY,
+    // Test-stack probes (packages/backend/convex/lib/coreIdentity.ts' probeOn): never here.
+    TRIODITIS_TEST_PROBES: undefined,
+    TRIODITIS_TEST_STACK: undefined,
   }
   // With values: an agent running this gets names only otherwise. They stay in this process.
   const existing = new Map(

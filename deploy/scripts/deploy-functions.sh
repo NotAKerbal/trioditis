@@ -69,18 +69,22 @@ done
 for name in $names; do
   printf '%s=%s\n' "$name" "$(printenv "$name")"
 done | npx convex env set --force >/dev/null
-# With the updater off, a secret set while it was on is removed, so nothing can act as it.
-# Names only: `env get` succeeds whether or not it's set, and would print the value. A list that
-# fails stops the job, rather than reading as no secret and leaving one in place.
-if [ "${TRIODITIS_UPDATER:-0}" != 1 ]; then
-  set_names=$(npx convex env list --names-only) || {
-    echo "deploy-functions: couldn't list the backend's environment, to remove UPDATER_SECRET" >&2
-    exit 1
-  }
-  if printf '%s\n' "$set_names" | grep -qx UPDATER_SECRET; then
-    npx convex env remove UPDATER_SECRET >/dev/null
+# Removed when set: with the updater off, a secret set while it was on, so nothing can act as
+# it; and always, the test-stack probe switches (packages/backend/convex/lib/coreIdentity.ts'
+# probeOn), so a probe a test stack turned on never survives a deploy of the bundle. Names only:
+# `env get` succeeds whether or not it's set, and would print the value. A list that fails stops
+# the job, rather than reading as nothing set and leaving one in place.
+removed='TRIODITIS_TEST_PROBES TRIODITIS_TEST_STACK'
+if [ "${TRIODITIS_UPDATER:-0}" != 1 ]; then removed="UPDATER_SECRET $removed"; fi
+set_names=$(npx convex env list --names-only) || {
+  echo "deploy-functions: couldn't list the backend's environment, to remove $removed" >&2
+  exit 1
+}
+for name in $removed; do
+  if printf '%s\n' "$set_names" | grep -qx "$name"; then
+    npx convex env remove "$name" >/dev/null
   fi
-fi
+done
 echo "deploy-functions: environment set"
 
 # Types and lint ran in CI; the bundle only ships what they checked.

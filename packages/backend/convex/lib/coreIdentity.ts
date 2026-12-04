@@ -71,8 +71,20 @@ export function currentRep(): number | null {
   return /^[1-9][0-9]{0,8}$/.test(raw) ? Number(raw) : null
 }
 
-/** Test stacks only: `TRIODITIS_TEST_PROBES` names the probes a deployment offers. */
+/** A Core reached over plain HTTP on this machine's loopback: only ever a test stack's. */
+const LOOPBACK_ISSUER = /^http:\/\/(localhost|127\.0\.0\.1)(:[0-9]{1,5})?$/
+
+/**
+ * Test stacks only: whether this deployment offers a test probe (`probeStep`, or an expiry job
+ * that deletes nothing). Three things must all hold, so no single stray variable turns one on:
+ * `TRIODITIS_TEST_PROBES` names it, `TRIODITIS_TEST_STACK` is `1`, and the Core this deployment
+ * trusts is on plain-HTTP loopback, which a household's Core never is (its browsers need HTTPS
+ * for passkeys and `__Host-` cookies). And every normal deploy removes both variables
+ * (deploy/scripts/deploy-functions.sh, scripts/dev.mjs), so one set earlier never survives it.
+ */
 export function probeOn(name: 'step' | 'stall-expiry'): boolean {
+  if (process.env.TRIODITIS_TEST_STACK !== '1') return false
+  if (!LOOPBACK_ISSUER.test(coreIssuer() ?? '')) return false
   return (process.env.TRIODITIS_TEST_PROBES ?? '').split(',').includes(name)
 }
 
