@@ -117,5 +117,19 @@ report.verifySession = {
   roleUnknown: await vs({ claims: { role: 'root' } }),
   genString: await vs({ claims: { gen: '3' } }),
 }
+// What must hold, checked here so a regression fails the run (the leeway figures above stay
+// observations: they're timing at the edge of Convex's window).
+const accepted = { verifyStep: ['valid', 'futureIat4s', 'expired4s'], verifySession: ['valid'] }
+const failures = []
+for (const section of ['verifyStep', 'verifyStepCallers', 'verifySession']) {
+  for (const [name, r] of Object.entries(report[section])) {
+    const want = (accepted[section] ?? []).includes(name)
+    if (Boolean(r?.ok) !== want) failures.push(`${section}.${name}: ${want ? 'refused' : 'accepted'}`)
+  }
+}
+if (report.verifyStepConcurrent.ok !== 1) failures.push(`verifyStepConcurrent: ${report.verifyStepConcurrent.ok} of 8 succeeded`)
+if (!claimed.changed) failures.push('the caller\'s own claim failed')
+report.failures = failures
 writeFileSync(join(import.meta.dirname, 'results/spike1b.json'), `${JSON.stringify(report, null, 2)}\n`)
-process.exit(0)
+if (failures.length) console.error(`spike1b: ${failures.length} failed\n${failures.join('\n')}`)
+process.exit(failures.length ? 1 : 0)

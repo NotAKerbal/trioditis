@@ -18,6 +18,8 @@ try {
 const save = () => writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`)
 const keys = await loadKeys(process.env.M0SPK_KEYS ?? join(import.meta.dirname, '.state/keys.json'))
 const which = process.argv[2] ?? 'all'
+// What must hold (timings stay observations): a regression fails the run.
+const failures = []
 const stats = (xs) => {
   const s = [...xs].sort((a, b) => a - b)
   const q = (p) => s[Math.min(s.length - 1, Math.floor(p * s.length))]
@@ -137,6 +139,9 @@ if (which === 'refresh' || which === 'all') {
     problems,
     passed: problems.length === 0,
   }
+  for (const p of problems) failures.push(`refresh: ${p}`)
+  if (reconnects !== 0) failures.push(`refresh: ${reconnects} reconnects`)
+  if (report.refresh.signedOutAfterFirstSignedIn) failures.push('refresh: showed signed-out')
   save()
 }
 
@@ -194,12 +199,18 @@ async function lagReport(run, trials) {
     raw: total.map((x, i) => [x, scheduler[i], propagation[i]]),
   }
 }
+// Every trial's lease deleted by its own job and seen signed-out by its live query.
+function lagHolds(name, r, n) {
+  if (r.missed !== 0) failures.push(`${name}: ${r.missed} of ${n} never seen signed-out`)
+  if (r.deletingJobs !== n) failures.push(`${name}: ${r.deletingJobs} deleting jobs for ${n} trials`)
+}
 if (which === 'lag' || which === 'all') {
   const run = `lag-${Date.now()}`
   const trials = []
   for (let i = 0; i < 30; i++) trials.push(await trial(run, 3000))
   await sleep(1000)
   report.lagSequential = await lagReport(run, trials)
+  lagHolds('lag', report.lagSequential, trials.length)
   save()
 }
 
@@ -210,6 +221,7 @@ if (which === 'burst' || which === 'all') {
   const trials = await Promise.all(Array.from({ length: 100 }, () => trial(run, 0, expireAt)))
   await sleep(1000)
   report.lagBurst100 = await lagReport(run, trials)
+  lagHolds('burst', report.lagBurst100, trials.length)
   save()
 }
 
@@ -278,6 +290,8 @@ if (which === 'stale' || which === 'all') {
     events: seen,
     close,
   }
+  if (!close) failures.push('stale: the server never closed the socket of an expired token')
   save()
 }
-process.exit(0)
+if (failures.length) console.error(`spike2: ${failures.length} failed\n${failures.join('\n')}`)
+process.exit(failures.length ? 1 : 0)

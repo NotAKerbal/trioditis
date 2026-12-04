@@ -106,5 +106,14 @@ report.typVisible = identity ? 'typ' in identity || 'kid' in identity : null
 report.jtiVisible = identity ? 'jti' in identity : null
 report.tidVisible = identity ? typeof identity.tid === 'string' : null
 
+// Most of this spike characterizes Convex (recorded, not asserted). What the design relies on is
+// checked, so a Convex change that breaks it fails the run: a valid token accepted both ways, and
+// tid visible to functions.
+const failures = []
+const validCase = report.cases.find((c) => c.name === 'valid session token')
+if (!validCase || validCase.http !== 'accepted' || validCase.ws !== 'accepted') failures.push('a valid token was not accepted')
+if (report.tidVisible !== true) failures.push('tid is not visible to functions')
+report.failures = failures
 writeFileSync(join(import.meta.dirname, 'results/spike1.json'), `${JSON.stringify(report, null, 2)}\n`)
-process.exit(0)
+if (failures.length) console.error(`spike1: ${failures.join('; ')}`)
+process.exit(failures.length ? 1 : 0)
