@@ -141,7 +141,14 @@ if (which === 'refresh' || which === 'all') {
   }
   for (const p of problems) failures.push(`refresh: ${p}`)
   if (reconnects !== 0) failures.push(`refresh: ${reconnects} reconnects`)
-  if (report.refresh.signedOutAfterFirstSignedIn) failures.push('refresh: showed signed-out')
+  // Every token fetched was claimed, it refreshed at least once, and the viewer was only ever
+  // signed in (a run that never signed in, or whose claims failed, fails here).
+  const claimFailures = events.filter((e) => e.event === 'claim failed').length
+  if (claimFailures) failures.push(`refresh: ${claimFailures} claims failed`)
+  if (claims.length !== fetches) failures.push(`refresh: ${claims.length} claims for ${fetches} token fetches`)
+  if (versions.length < 2) failures.push(`refresh: ${versions.length} lease versions (no refresh seen)`)
+  if (!viewer.length || viewer.some((v) => v.state !== 'signed-in'))
+    failures.push(`refresh: viewer states ${[...new Set(viewer.map((v) => v.state))].join(', ') || 'none'}`)
   save()
 }
 

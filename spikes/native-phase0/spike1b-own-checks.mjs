@@ -119,12 +119,22 @@ report.verifySession = {
 }
 // What must hold, checked here so a regression fails the run (the leeway figures above stay
 // observations: they're timing at the edge of Convex's window).
-const accepted = { verifyStep: ['valid', 'futureIat4s', 'expired4s'], verifySession: ['valid'] }
+// Every case named here must be present with an explicit boolean verdict: true only for the
+// accepted ones listed, false for every other (a missing case or verdict fails too).
+const expected = {
+  verifyStep: { accepted: ['valid', 'futureIat4s', 'expired4s'], refused: ['replay', 'otherOp', 'ctxMismatch', 'otherSignIn', 'sessionTokenAsStep', 'signedWithSessionKey', 'typJWT', 'kidAbsent', 'audArray', 'issTrailingSlash', 'longLived1h', 'lifetime61s', 'missingIat', 'missingExp', 'futureIat30s', 'expired7s', 'expired45s', 'jtiAbsent', 'jtiNumber', 'jtiShort', 'genMismatch', 'repMismatch'] },
+  verifyStepCallers: { accepted: [], refused: ['absentCaller', 'unclaimedBearerSameSignIn', 'callerOfAnotherSignIn', 'leaseEnded'] },
+  verifySession: { accepted: ['valid'], refused: ['typJWT', 'typAbsent', 'typStep', 'kidAbsent', 'audArray', 'issTrailingSlash', 'iatAbsent', 'lifetime121s', 'lifetime1y', 'iatFuture30s', 'iatOld300', 'tidAbsent', 'tidNotJti', 'jtiShort', 'roleUnknown', 'genString'] },
+}
 const failures = []
-for (const section of ['verifyStep', 'verifyStepCallers', 'verifySession']) {
-  for (const [name, r] of Object.entries(report[section])) {
-    const want = (accepted[section] ?? []).includes(name)
-    if (Boolean(r?.ok) !== want) failures.push(`${section}.${name}: ${want ? 'refused' : 'accepted'}`)
+for (const [section, { accepted, refused }] of Object.entries(expected)) {
+  const got = report[section] ?? {}
+  const names = [...accepted, ...refused]
+  for (const extra of Object.keys(got).filter((k) => !names.includes(k))) failures.push(`${section}.${extra}: not expected`)
+  for (const name of names) {
+    const ok = got[name]?.ok
+    if (typeof ok !== 'boolean') failures.push(`${section}.${name}: no verdict`)
+    else if (ok !== accepted.includes(name)) failures.push(`${section}.${name}: ${ok ? 'accepted' : 'refused'}`)
   }
 }
 if (report.verifyStepConcurrent.ok !== 1) failures.push(`verifyStepConcurrent: ${report.verifyStepConcurrent.ok} of 8 succeeded`)
