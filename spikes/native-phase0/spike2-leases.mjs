@@ -18,6 +18,10 @@ try {
 const save = () => writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`)
 const keys = await loadKeys(process.env.M0SPK_KEYS ?? join(import.meta.dirname, '.state/keys.json'))
 const which = process.argv[2] ?? 'all'
+if (!['refresh', 'lag', 'burst', 'stale', 'all'].includes(which)) {
+  console.error(`spike2: unknown mode ${which} (refresh, lag, burst, stale or all)`)
+  process.exit(2)
+}
 // What must hold (timings stay observations): a regression fails the run.
 const failures = []
 const stats = (xs) => {
@@ -139,16 +143,19 @@ if (which === 'refresh' || which === 'all') {
     problems,
     passed: problems.length === 0,
   }
-  for (const p of problems) failures.push(`refresh: ${p}`)
-  if (reconnects !== 0) failures.push(`refresh: ${reconnects} reconnects`)
+  const refreshFailures = [...problems]
+  if (reconnects !== 0) refreshFailures.push(`${reconnects} reconnects`)
   // Every token fetched was claimed, it refreshed at least once, and the viewer was only ever
   // signed in (a run that never signed in, or whose claims failed, fails here).
   const claimFailures = events.filter((e) => e.event === 'claim failed').length
-  if (claimFailures) failures.push(`refresh: ${claimFailures} claims failed`)
-  if (claims.length !== fetches) failures.push(`refresh: ${claims.length} claims for ${fetches} token fetches`)
-  if (versions.length < 2) failures.push(`refresh: ${versions.length} lease versions (no refresh seen)`)
+  if (claimFailures) refreshFailures.push(`${claimFailures} claims failed`)
+  if (claims.length !== fetches) refreshFailures.push(`${claims.length} claims for ${fetches} token fetches`)
+  if (versions.length < 2) refreshFailures.push(`${versions.length} lease versions (no refresh seen)`)
   if (!viewer.length || viewer.some((v) => v.state !== 'signed-in'))
-    failures.push(`refresh: viewer states ${[...new Set(viewer.map((v) => v.state))].join(', ') || 'none'}`)
+    refreshFailures.push(`viewer states ${[...new Set(viewer.map((v) => v.state))].join(', ') || 'none'}`)
+  report.refresh.failures = refreshFailures
+  report.refresh.passed = refreshFailures.length === 0
+  for (const f of refreshFailures) failures.push(`refresh: ${f}`)
   save()
 }
 
@@ -285,7 +292,8 @@ if (which === 'stale' || which === 'all') {
       modifications: [{ type: 'Add', queryId: 0, udfPath: 'spike:viewer', args: [{}] }],
     }),
   )
-  const tokenExpiresInS = exp - Date.now() / 1000
+  // When the token expires, in seconds after t0 (the same clock the close is timed by).
+  const tokenExpiresInS = exp - t0 / 1000
   for (let i = 0; i < 9 && !close; i++) {
     await sleep(10_000)
     await keep()
@@ -297,7 +305,13 @@ if (which === 'stale' || which === 'all') {
     events: seen,
     close,
   }
+  // The socket was authenticated (the viewer answered signed-in) and closed by the server no
+  // earlier than the token's expiry: a refusal or protocol error closing it sooner fails.
+  if (!seen.some((e) => e.type === 'QueryUpdated' && e.value === 'signed-in'))
+    failures.push('stale: the socket never answered signed-in')
   if (!close) failures.push('stale: the server never closed the socket of an expired token')
+  else if (close.t < tokenExpiresInS)
+    failures.push(`stale: closed at ${close.t} s, before the token expired at ${tokenExpiresInS.toFixed(1)} s`)
   save()
 }
 if (failures.length) console.error(`spike2: ${failures.length} failed\n${failures.join('\n')}`)

@@ -122,23 +122,74 @@ report.verifySession = {
 // Every case named here must be present with an explicit boolean verdict: true only for the
 // accepted ones listed, false for every other (a missing case or verdict fails too).
 const expected = {
-  verifyStep: { accepted: ['valid', 'futureIat4s', 'expired4s'], refused: ['replay', 'otherOp', 'ctxMismatch', 'otherSignIn', 'sessionTokenAsStep', 'signedWithSessionKey', 'typJWT', 'kidAbsent', 'audArray', 'issTrailingSlash', 'longLived1h', 'lifetime61s', 'missingIat', 'missingExp', 'futureIat30s', 'expired7s', 'expired45s', 'jtiAbsent', 'jtiNumber', 'jtiShort', 'genMismatch', 'repMismatch'] },
-  verifyStepCallers: { accepted: [], refused: ['absentCaller', 'unclaimedBearerSameSignIn', 'callerOfAnotherSignIn', 'leaseEnded'] },
-  verifySession: { accepted: ['valid'], refused: ['typJWT', 'typAbsent', 'typStep', 'kidAbsent', 'audArray', 'issTrailingSlash', 'iatAbsent', 'lifetime121s', 'lifetime1y', 'iatFuture30s', 'iatOld300', 'tidAbsent', 'tidNotJti', 'jtiShort', 'roleUnknown', 'genString'] },
+  verifyStep: {
+    accepted: ['valid', 'futureIat4s', 'expired4s'],
+    refused: [
+      'replay',
+      'otherOp',
+      'ctxMismatch',
+      'otherSignIn',
+      'sessionTokenAsStep',
+      'signedWithSessionKey',
+      'typJWT',
+      'kidAbsent',
+      'audArray',
+      'issTrailingSlash',
+      'longLived1h',
+      'lifetime61s',
+      'missingIat',
+      'missingExp',
+      'futureIat30s',
+      'expired7s',
+      'expired45s',
+      'jtiAbsent',
+      'jtiNumber',
+      'jtiShort',
+      'genMismatch',
+      'repMismatch',
+    ],
+  },
+  verifyStepCallers: {
+    accepted: [],
+    refused: ['absentCaller', 'unclaimedBearerSameSignIn', 'callerOfAnotherSignIn', 'leaseEnded'],
+  },
+  verifySession: {
+    accepted: ['valid'],
+    refused: [
+      'typJWT',
+      'typAbsent',
+      'typStep',
+      'kidAbsent',
+      'audArray',
+      'issTrailingSlash',
+      'iatAbsent',
+      'lifetime121s',
+      'lifetime1y',
+      'iatFuture30s',
+      'iatOld300',
+      'tidAbsent',
+      'tidNotJti',
+      'jtiShort',
+      'roleUnknown',
+      'genString',
+    ],
+  },
 }
 const failures = []
 for (const [section, { accepted, refused }] of Object.entries(expected)) {
   const got = report[section] ?? {}
   const names = [...accepted, ...refused]
-  for (const extra of Object.keys(got).filter((k) => !names.includes(k))) failures.push(`${section}.${extra}: not expected`)
+  for (const extra of Object.keys(got).filter((k) => !names.includes(k)))
+    failures.push(`${section}.${extra}: not expected`)
   for (const name of names) {
     const ok = got[name]?.ok
     if (typeof ok !== 'boolean') failures.push(`${section}.${name}: no verdict`)
     else if (ok !== accepted.includes(name)) failures.push(`${section}.${name}: ${ok ? 'accepted' : 'refused'}`)
   }
 }
-if (report.verifyStepConcurrent.ok !== 1) failures.push(`verifyStepConcurrent: ${report.verifyStepConcurrent.ok} of 8 succeeded`)
-if (!claimed.changed) failures.push('the caller\'s own claim failed')
+if (report.verifyStepConcurrent.ok !== 1)
+  failures.push(`verifyStepConcurrent: ${report.verifyStepConcurrent.ok} of 8 succeeded`)
+if (!claimed.changed) failures.push("the caller's own claim failed")
 report.failures = failures
 writeFileSync(join(import.meta.dirname, 'results/spike1b.json'), `${JSON.stringify(report, null, 2)}\n`)
 if (failures.length) console.error(`spike1b: ${failures.length} failed\n${failures.join('\n')}`)

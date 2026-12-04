@@ -111,7 +111,8 @@ report.tidVisible = identity ? typeof identity.tid === 'string' : null
 // tid visible to functions.
 const failures = []
 const validCase = report.cases.find((c) => c.name === 'valid session token')
-if (!validCase || validCase.http !== 'accepted' || validCase.ws !== 'accepted') failures.push('a valid token was not accepted')
+if (!validCase || validCase.http !== 'accepted' || validCase.ws !== 'accepted')
+  failures.push('a valid token was not accepted')
 if (report.tidVisible !== true) failures.push('tid is not visible to functions')
 report.failures = failures
 writeFileSync(join(import.meta.dirname, 'results/spike1.json'), `${JSON.stringify(report, null, 2)}\n`)
