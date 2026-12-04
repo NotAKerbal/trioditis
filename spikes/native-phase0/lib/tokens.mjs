@@ -76,10 +76,13 @@ export async function mint(keys, opts = {}) {
     cred: [b64url(randomBytes(16)), b64url(randomBytes(16))],
     iat: now,
     exp: now + life,
-    jti: b64url(randomBytes(12)),
+    jti: b64url(randomBytes(16)),
     ...(kind === 'step' ? { op: 'unlock', ctx: b64url(randomBytes(32)) } : {}),
   }
   Object.assign(claims, opts.claims ?? {})
+  // `tid` repeats the jti as a custom claim, the only kind Convex shows functions (ADR §1, the
+  // bearer binding); it follows an overridden jti unless the case sets it itself.
+  if (!('tid' in (opts.claims ?? {}))) claims.tid = claims.jti
   for (const [k, v] of Object.entries(claims)) if (v === undefined) delete claims[k]
   const header = { alg: 'ES256', typ: kind === 'step' ? STEP_TYP : SESSION_TYP, kid: key.kid }
   Object.assign(header, opts.header ?? {})

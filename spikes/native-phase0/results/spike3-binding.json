@@ -1,0 +1,775 @@
+{
+  "convexUrl": "http://127.0.0.1:3320",
+  "at": "2026-12-04T18:30:28.063Z",
+  "cases": [
+    {
+      "name": "A (claimed, control)",
+      "expect": "allowed",
+      "convexAccepts": true,
+      "http": {
+        "viewer": {
+          "ok": true,
+          "value": {
+            "state": "signed-in",
+            "subject": "p_j8JxDWAxWYO3",
+            "version": 1
+          }
+        },
+        "counter": {
+          "ok": true,
+          "value": 1
+        },
+        "inbox": {
+          "ok": true,
+          "value": [
+            {
+              "_creationTime": 1796409028312.972,
+              "_id": "jn7dtztv5q9csp2496nrngcerh8kf6qf",
+              "n": 0,
+              "owner": "p_j8JxDWAxWYO3",
+              "sealed": {}
+            }
+          ]
+        },
+        "bump": {
+          "ok": true,
+          "value": 2
+        },
+        "seedInbox": {
+          "ok": true,
+          "value": 0
+        },
+        "step": {
+          "ok": true,
+          "value": {
+            "kid": "s-msjJeOiE",
+            "lifetime": 60,
+            "ms": 0,
+            "ok": true
+          }
+        }
+      },
+      "websocket": {
+        "auth": "onChange:true",
+        "viewer": {
+          "state": "signed-in",
+          "subject": "p_j8JxDWAxWYO3",
+          "version": 1
+        },
+        "counter": 2,
+        "inbox": [],
+        "bump": {
+          "ok": true,
+          "value": 3
+        }
+      },
+      "readsAllowed": 6,
+      "writesAllowed": 4,
+      "readsDenied": 0,
+      "writesDenied": 0,
+      "ok": true,
+      "problems": []
+    },
+    {
+      "name": "well-formed, same sign-in, never claimed",
+      "expect": "denied",
+      "convexAccepts": true,
+      "http": {
+        "viewer": {
+          "ok": true,
+          "value": {
+            "reason": "token never claimed",
+            "state": "signed-out"
+          }
+        },
+        "counter": {
+          "ok": true,
+          "value": null
+        },
+        "inbox": {
+          "ok": true,
+          "value": null
+        },
+        "bump": {
+          "ok": false,
+          "reason": "token never claimed"
+        },
+        "seedInbox": {
+          "ok": false,
+          "reason": "token never claimed"
+        },
+        "step": {
+          "ok": true,
+          "value": {
+            "ok": false,
+            "reason": "caller: token never claimed"
+          }
+        }
+      },
+      "websocket": {
+        "auth": "onChange:true",
+        "viewer": {
+          "reason": "token never claimed",
+          "state": "signed-out"
+        },
+        "counter": null,
+        "inbox": null,
+        "bump": {
+          "ok": false,
+          "reason": "token never claimed"
+        }
+      },
+      "readsAllowed": 0,
+      "writesAllowed": 0,
+      "readsDenied": 6,
+      "writesDenied": 4,
+      "claimOfB": {
+        "ok": true,
+        "value": {
+          "changed": true,
+          "expiresAt": 1796409153000,
+          "version": 2
+        }
+      },
+      "afterClaim": {
+        "viewer": {
+          "ok": true,
+          "value": {
+            "state": "signed-in",
+            "subject": "p_j8JxDWAxWYO3",
+            "version": 2
+          }
+        }
+      },
+      "ok": true,
+      "problems": []
+    },
+    {
+      "name": "typ JWT",
+      "expect": "denied",
+      "convexAccepts": true,
+      "http": {
+        "viewer": {
+          "ok": true,
+          "value": {
+            "reason": "token never claimed",
+            "state": "signed-out"
+          }
+        },
+        "counter": {
+          "ok": true,
+          "value": null
+        },
+        "inbox": {
+          "ok": true,
+          "value": null
+        },
+        "bump": {
+          "ok": false,
+          "reason": "token never claimed"
+        },
+        "seedInbox": {
+          "ok": false,
+          "reason": "token never claimed"
+        },
+        "step": {
+          "ok": true,
+          "value": {
+            "ok": false,
+            "reason": "caller: token never claimed"
+          }
+        }
+      },
+      "websocket": {
+        "auth": "onChange:true",
+        "viewer": {
+          "reason": "token never claimed",
+          "state": "signed-out"
+        },
+        "counter": null,
+        "inbox": null,
+        "bump": {
+          "ok": false,
+          "reason": "token never claimed"
+        }
+      },
+      "readsAllowed": 0,
+      "writesAllowed": 0,
+      "readsDenied": 6,
+      "writesDenied": 4,
+      "claimOfB": {
+        "ok": false,
+        "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED typ: unexpected \"typ\" JWT header value"
+      },
+      "ok": true,
+      "problems": []
+    },
+    {
+      "name": "typ absent",
+      "expect": "denied",
+      "convexAccepts": true,
+      "http": {
+        "viewer": {
+          "ok": true,
+          "value": {
+            "reason": "token never claimed",
+            "state": "signed-out"
+          }
+        },
+        "counter": {
+          "ok": true,
+          "value": null
+        },
+        "inbox": {
+          "ok": true,
+          "value": null
+        },
+        "bump": {
+          "ok": false,
+          "reason": "token never claimed"
+        },
+        "seedInbox": {
+          "ok": false,
+          "reason": "token never claimed"
+        },
+        "step": {
+          "ok": true,
+          "value": {
+            "ok": false,
+            "reason": "caller: token never claimed"
+          }
+        }
+      },
+      "websocket": {
+        "auth": "onChange:true",
+        "viewer": {
+          "reason": "token never claimed",
+          "state": "signed-out"
+        },
+        "counter": null,
+        "inbox": null,
+        "bump": {
+          "ok": false,
+          "reason": "token never claimed"
+        }
+      },
+      "readsAllowed": 0,
+      "writesAllowed": 0,
+      "readsDenied": 6,
+      "writesDenied": 4,
+      "claimOfB": {
+        "ok": false,
+        "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED typ: unexpected \"typ\" JWT header value"
+      },
+      "ok": true,
+      "problems": []
+    },
+    {
+      "name": "iat absent",
+      "expect": "denied",
+      "convexAccepts": true,
+      "http": {
+        "viewer": {
+          "ok": true,
+          "value": {
+            "reason": "token never claimed",
+            "state": "signed-out"
+          }
+        },
+        "counter": {
+          "ok": true,
+          "value": null
+        },
+        "inbox": {
+          "ok": true,
+          "value": null
+        },
+        "bump": {
+          "ok": false,
+          "reason": "token never claimed"
+        },
+        "seedInbox": {
+          "ok": false,
+          "reason": "token never claimed"
+        },
+        "step": {
+          "ok": true,
+          "value": {
+            "ok": false,
+            "reason": "caller: token never claimed"
+          }
+        }
+      },
+      "websocket": {
+        "auth": "onChange:true",
+        "viewer": {
+          "reason": "token never claimed",
+          "state": "signed-out"
+        },
+        "counter": null,
+        "inbox": null,
+        "bump": {
+          "ok": false,
+          "reason": "token never claimed"
+        }
+      },
+      "readsAllowed": 0,
+      "writesAllowed": 0,
+      "readsDenied": 6,
+      "writesDenied": 4,
+      "claimOfB": {
+        "ok": false,
+        "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED iat: missing required \"iat\" claim"
+      },
+      "ok": true,
+      "problems": []
+    },
+    {
+      "name": "lifetime 1 year",
+      "expect": "denied",
+      "convexAccepts": true,
+      "http": {
+        "viewer": {
+          "ok": true,
+          "value": {
+            "reason": "token never claimed",
+            "state": "signed-out"
+          }
+        },
+        "counter": {
+          "ok": true,
+          "value": null
+        },
+        "inbox": {
+          "ok": true,
+          "value": null
+        },
+        "bump": {
+          "ok": false,
+          "reason": "token never claimed"
+        },
+        "seedInbox": {
+          "ok": false,
+          "reason": "token never claimed"
+        },
+        "step": {
+          "ok": true,
+          "value": {
+            "ok": false,
+            "reason": "caller: token never claimed"
+          }
+        }
+      },
+      "websocket": {
+        "auth": "onChange:true",
+        "viewer": {
+          "reason": "token never claimed",
+          "state": "signed-out"
+        },
+        "counter": null,
+        "inbox": null,
+        "bump": {
+          "ok": false,
+          "reason": "token never claimed"
+        }
+      },
+      "readsAllowed": 0,
+      "writesAllowed": 0,
+      "readsDenied": 6,
+      "writesDenied": 4,
+      "claimOfB": {
+        "ok": false,
+        "reason": "lifetime 31536000"
+      },
+      "ok": true,
+      "problems": []
+    },
+    {
+      "name": "lifetime 1 h",
+      "expect": "denied",
+      "convexAccepts": true,
+      "http": {
+        "viewer": {
+          "ok": true,
+          "value": {
+            "reason": "token never claimed",
+            "state": "signed-out"
+          }
+        },
+        "counter": {
+          "ok": true,
+          "value": null
+        },
+        "inbox": {
+          "ok": true,
+          "value": null
+        },
+        "bump": {
+          "ok": false,
+          "reason": "token never claimed"
+        },
+        "seedInbox": {
+          "ok": false,
+          "reason": "token never claimed"
+        },
+        "step": {
+          "ok": true,
+          "value": {
+            "ok": false,
+            "reason": "caller: token never claimed"
+          }
+        }
+      },
+      "websocket": {
+        "auth": "onChange:true",
+        "viewer": {
+          "reason": "token never claimed",
+          "state": "signed-out"
+        },
+        "counter": null,
+        "inbox": null,
+        "bump": {
+          "ok": false,
+          "reason": "token never claimed"
+        }
+      },
+      "readsAllowed": 0,
+      "writesAllowed": 0,
+      "readsDenied": 6,
+      "writesDenied": 4,
+      "claimOfB": {
+        "ok": false,
+        "reason": "lifetime 3600"
+      },
+      "ok": true,
+      "problems": []
+    },
+    {
+      "name": "aud array with the right one",
+      "expect": "denied",
+      "convexAccepts": true,
+      "http": {
+        "viewer": {
+          "ok": true,
+          "value": {
+            "reason": "token never claimed",
+            "state": "signed-out"
+          }
+        },
+        "counter": {
+          "ok": true,
+          "value": null
+        },
+        "inbox": {
+          "ok": true,
+          "value": null
+        },
+        "bump": {
+          "ok": false,
+          "reason": "token never claimed"
+        },
+        "seedInbox": {
+          "ok": false,
+          "reason": "token never claimed"
+        },
+        "step": {
+          "ok": true,
+          "value": {
+            "ok": false,
+            "reason": "caller: token never claimed"
+          }
+        }
+      },
+      "websocket": {
+        "auth": "onChange:true",
+        "viewer": {
+          "reason": "token never claimed",
+          "state": "signed-out"
+        },
+        "counter": null,
+        "inbox": null,
+        "bump": {
+          "ok": false,
+          "reason": "token never claimed"
+        }
+      },
+      "readsAllowed": 0,
+      "writesAllowed": 0,
+      "readsDenied": 6,
+      "writesDenied": 4,
+      "claimOfB": {
+        "ok": false,
+        "reason": "aud not one string"
+      },
+      "ok": true,
+      "problems": []
+    },
+    {
+      "name": "iss with a trailing slash",
+      "expect": "denied",
+      "convexAccepts": true,
+      "http": {
+        "viewer": {
+          "ok": true,
+          "value": {
+            "reason": "no lease",
+            "state": "signed-out"
+          }
+        },
+        "counter": {
+          "ok": true,
+          "value": null
+        },
+        "inbox": {
+          "ok": true,
+          "value": null
+        },
+        "bump": {
+          "ok": false,
+          "reason": "no lease"
+        },
+        "seedInbox": {
+          "ok": false,
+          "reason": "no lease"
+        },
+        "step": {
+          "ok": true,
+          "value": {
+            "ok": false,
+            "reason": "caller: no lease"
+          }
+        }
+      },
+      "websocket": {
+        "auth": "onChange:true",
+        "viewer": {
+          "reason": "no lease",
+          "state": "signed-out"
+        },
+        "counter": null,
+        "inbox": null,
+        "bump": {
+          "ok": false,
+          "reason": "no lease"
+        }
+      },
+      "readsAllowed": 0,
+      "writesAllowed": 0,
+      "readsDenied": 6,
+      "writesDenied": 4,
+      "claimOfB": {
+        "ok": false,
+        "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED iss: unexpected \"iss\" claim value"
+      },
+      "ok": true,
+      "problems": []
+    },
+    {
+      "name": "tid absent",
+      "expect": "denied",
+      "convexAccepts": true,
+      "http": {
+        "viewer": {
+          "ok": true,
+          "value": {
+            "reason": "no tid",
+            "state": "signed-out"
+          }
+        },
+        "counter": {
+          "ok": true,
+          "value": null
+        },
+        "inbox": {
+          "ok": true,
+          "value": null
+        },
+        "bump": {
+          "ok": false,
+          "reason": "no tid"
+        },
+        "seedInbox": {
+          "ok": false,
+          "reason": "no tid"
+        },
+        "step": {
+          "ok": true,
+          "value": {
+            "ok": false,
+            "reason": "caller: no tid"
+          }
+        }
+      },
+      "websocket": {
+        "auth": "onChange:true",
+        "viewer": {
+          "reason": "no tid",
+          "state": "signed-out"
+        },
+        "counter": null,
+        "inbox": null,
+        "bump": {
+          "ok": false,
+          "reason": "no tid"
+        }
+      },
+      "readsAllowed": 0,
+      "writesAllowed": 0,
+      "readsDenied": 6,
+      "writesDenied": 4,
+      "claimOfB": {
+        "ok": false,
+        "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED tid: missing required \"tid\" claim"
+      },
+      "ok": true,
+      "problems": []
+    },
+    {
+      "name": "role owner, well-formed, never claimed",
+      "expect": "denied",
+      "convexAccepts": true,
+      "http": {
+        "viewer": {
+          "ok": true,
+          "value": {
+            "reason": "token never claimed",
+            "state": "signed-out"
+          }
+        },
+        "counter": {
+          "ok": true,
+          "value": null
+        },
+        "inbox": {
+          "ok": true,
+          "value": null
+        },
+        "bump": {
+          "ok": false,
+          "reason": "token never claimed"
+        },
+        "seedInbox": {
+          "ok": false,
+          "reason": "token never claimed"
+        },
+        "step": {
+          "ok": true,
+          "value": {
+            "ok": false,
+            "reason": "caller: token never claimed"
+          }
+        }
+      },
+      "websocket": {
+        "auth": "onChange:true",
+        "viewer": {
+          "reason": "token never claimed",
+          "state": "signed-out"
+        },
+        "counter": null,
+        "inbox": null,
+        "bump": {
+          "ok": false,
+          "reason": "token never claimed"
+        }
+      },
+      "readsAllowed": 0,
+      "writesAllowed": 0,
+      "readsDenied": 6,
+      "writesDenied": 4,
+      "claimOfB": {
+        "ok": true,
+        "value": {
+          "changed": true,
+          "expiresAt": 1796409156000,
+          "version": 3
+        }
+      },
+      "afterClaim": {
+        "viewer": {
+          "ok": true,
+          "value": {
+            "state": "signed-in",
+            "subject": "p_j8JxDWAxWYO3",
+            "version": 3
+          }
+        }
+      },
+      "ok": true,
+      "problems": []
+    },
+    {
+      "name": "residual: typ JWT and lifetime 1 year with A's tid",
+      "expect": "residual",
+      "convexAccepts": true,
+      "http": {
+        "viewer": {
+          "ok": true,
+          "value": {
+            "state": "signed-in",
+            "subject": "p_j8JxDWAxWYO3",
+            "version": 3
+          }
+        },
+        "counter": {
+          "ok": true,
+          "value": 3
+        },
+        "inbox": {
+          "ok": true,
+          "value": []
+        },
+        "bump": {
+          "ok": true,
+          "value": 4
+        },
+        "seedInbox": {
+          "ok": true,
+          "value": 0
+        },
+        "step": {
+          "ok": true,
+          "value": {
+            "kid": "s-msjJeOiE",
+            "lifetime": 60,
+            "ms": 0,
+            "ok": true
+          }
+        }
+      },
+      "websocket": {
+        "auth": "onChange:true",
+        "viewer": {
+          "state": "signed-in",
+          "subject": "p_j8JxDWAxWYO3",
+          "version": 3
+        },
+        "counter": 4,
+        "inbox": [],
+        "bump": {
+          "ok": true,
+          "value": 5
+        }
+      },
+      "readsAllowed": 6,
+      "writesAllowed": 4,
+      "readsDenied": 0,
+      "writesDenied": 0,
+      "claimOfB": {
+        "ok": false,
+        "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED typ: unexpected \"typ\" JWT header value"
+      },
+      "ok": true,
+      "problems": []
+    }
+  ],
+  "leaseFromA": {
+    "ok": true,
+    "value": {
+      "changed": true,
+      "expiresAt": 1796409153000,
+      "version": 1
+    }
+  },
+  "failed": 0
+}

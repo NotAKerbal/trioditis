@@ -4,7 +4,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { CONVEX_URL, httpQuery, wsAuth } from './lib/convex.mjs'
-import { loadKeys, mint, person, STEP_AUD, STEP_TYP, unsigned } from './lib/tokens.mjs'
+import { loadKeys, mint, person, SITE_URL, STEP_AUD, STEP_TYP, unsigned } from './lib/tokens.mjs'
 
 mkdirSync(join(import.meta.dirname, 'results'), { recursive: true })
 const keys = await loadKeys(process.env.M0SPK_KEYS ?? join(import.meta.dirname, '.state/keys.json'))
@@ -22,7 +22,7 @@ const cases = [
   ['key not in JWKS (unknown kid)', () => mint(keys, { key: 'unknown' })],
   ['alg none', async () => unsigned({ iss: 'x' })],
   ['iss wrong', () => mint(keys, { claims: { iss: 'https://homev2.isaacstuff.com' } })],
-  ['iss trailing slash', () => mint(keys, { claims: { iss: 'http://localhost:19180/' } })],
+  ['iss trailing slash', () => mint(keys, { claims: { iss: `${SITE_URL}/` } })],
   ['aud wrong (pass audience)', () => mint(keys, { claims: { aud: 'trioditis:app:messages' } })],
   ['aud step', () => mint(keys, { claims: { aud: STEP_AUD } })],
   ['aud array incl. right one', () => mint(keys, { claims: { aud: ['x', 'trioditis:messages'] } })],
@@ -53,19 +53,36 @@ cases.push(['lifetime 1 year', () => mint(keys, { claims: { exp: now() + 365 * 8
 cases.push(['exp absent', () => mint(keys, { claims: { exp: undefined } })])
 cases.push(['iat absent', () => mint(keys, { claims: { iat: undefined } })])
 
-const report = { convexUrl: CONVEX_URL, at: new Date().toISOString(), cases: [] }
+const WS_TIMEOUT_MS = Number(process.env.WS_TIMEOUT_MS ?? 15_000)
+const report = { convexUrl: CONVEX_URL, at: new Date().toISOString(), wsTimeoutMs: WS_TIMEOUT_MS, cases: [] }
 async function run([name, make]) {
   const token = await make()
-  const [http, ws] = await Promise.all([httpQuery(token), wsAuth(token)])
+  const [http, ws] = await Promise.all([httpQuery(token), wsAuth(token, CONVEX_URL, WS_TIMEOUT_MS)])
   return {
     name,
     http: http.ok ? (http.value ? 'accepted' : 'anonymous') : `refused: ${http.error}`,
-    ws: ws.auth === true && ws.identity ? 'accepted' : 'refused',
+    // Accepted only on onChange(true) and an identity from whoami; otherwise how it ended.
+    ws: ws.source === 'onChange:true' && ws.identity ? 'accepted' : `not authenticated (${ws.source})`,
+    wsSource: ws.source,
+    wsElapsedMs: ws.elapsedMs,
+    wsEvents: ws.events,
   }
 }
 for (let i = 0; i < cases.length; i += 8) {
   report.cases.push(...(await Promise.all(cases.slice(i, i + 8).map(run))))
 }
+const refused = report.cases.filter((c) => c.wsSource !== 'onChange:true')
+report.wsRefusals = {
+  n: refused.length,
+  bySource: Object.fromEntries(
+    ['timeout', 'onChange:false'].map((s) => [s, refused.filter((c) => c.wsSource === s).length]),
+  ),
+  onChangeFalseElapsedMs: refused.filter((c) => c.wsSource === 'onChange:false').map((c) => c.wsElapsedMs),
+  fetchTokenCalls: [...new Set(refused.map((c) => c.wsEvents.filter((e) => e.event === 'fetchToken').length))],
+}
+// What Convex reports as the issuer for a trailing-slash token (it is accepted at the door).
+const slash = await httpQuery(await mint(keys, { claims: { iss: `${SITE_URL}/` } }))
+report.trailingSlashIdentityIssuer = slash.ok ? slash.value?.issuer : slash.error
 
 // Which claims the function interface exposes, and how.
 const who = person()
@@ -76,13 +93,18 @@ report.exposedIdentity =
   Object.fromEntries(
     Object.entries(identity).map(([k, v]) => [
       k,
-      k === 'tokenIdentifier' || k === 'subject' || k === 'sid' || k === 'jti' ? `<${typeof v}>` : v,
+      k === 'tokenIdentifier' || k === 'subject' || k === 'sid' || k === 'jti' || k === 'tid' || k === 'cred'
+        ? `<${typeof v}>`
+        : v,
     ]),
   )
 report.exposedTypes =
   identity && Object.fromEntries(Object.entries(identity).map(([k, v]) => [k, Array.isArray(v) ? 'array' : typeof v]))
 report.credRoundTrip = Array.isArray(identity?.cred) ? 'array of strings' : typeof identity?.cred
 report.typVisible = identity ? 'typ' in identity || 'kid' in identity : null
+// The bearer binding needs one per-token value functions can see: jti is hidden, a custom tid isn't.
+report.jtiVisible = identity ? 'jti' in identity : null
+report.tidVisible = identity ? typeof identity.tid === 'string' : null
 
 writeFileSync(join(import.meta.dirname, 'results/spike1.json'), `${JSON.stringify(report, null, 2)}\n`)
 process.exit(0)

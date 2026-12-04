@@ -1,9 +1,10 @@
 {
   "staleToken": {
     "tokenExpiresAtS": 19,
+    "staleClaimChanged": false,
     "events": [
       {
-        "t": 0.1,
+        "t": 0,
         "type": "QueryUpdated",
         "value": "signed-in"
       },
@@ -14,7 +15,7 @@
       }
     ],
     "close": {
-      "t": 20.2,
+      "t": 20.1,
       "code": 1006,
       "reason": ""
     }

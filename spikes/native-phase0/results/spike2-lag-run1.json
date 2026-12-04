@@ -1,0 +1,31 @@
+{
+  "lagSequential": {
+    "missed": 0,
+    "jobs": 60,
+    "deletingJobs": 30,
+    "totalMs": {
+      "n": 30,
+      "min": 43,
+      "p50": 60,
+      "p90": 81,
+      "max": 5055,
+      "mean": 228
+    },
+    "schedulerMs": {
+      "n": 30,
+      "min": 7,
+      "p50": 10,
+      "p90": 12,
+      "max": 5011,
+      "mean": 177
+    },
+    "runToClientMs": {
+      "n": 30,
+      "min": 34,
+      "p50": 50,
+      "p90": 68,
+      "max": 71,
+      "mean": 51
+    }
+  }
+}

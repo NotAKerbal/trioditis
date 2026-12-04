@@ -1,6 +1,6 @@
 {
   "convexUrl": "http://127.0.0.1:3320",
-  "at": "2026-12-04T17:55:18.760Z",
+  "at": "2026-12-04T18:30:08.866Z",
   "expiredBy": {
     "4": "accepted",
     "5": "accepted",
@@ -38,6 +38,10 @@
     "20": "refused",
     "29": "refused"
   },
+  "callerClaim": {
+    "changed": true,
+    "version": 1
+  },
   "verifyStep": {
     "valid": {
       "kid": "s-msjJeOiE",
@@ -46,54 +50,219 @@
       "ok": true
     },
     "replay": {
+      "ms": 0,
       "ok": false,
       "reason": "replayed"
     },
     "otherOp": {
+      "ms": 0,
       "ok": false,
       "reason": "op"
     },
-    "otherSignIn": {
+    "ctxMismatch": {
+      "ms": 0,
       "ok": false,
-      "reason": "not this sign-in"
+      "reason": "ctx"
+    },
+    "otherSignIn": {
+      "ms": 0,
+      "ok": false,
+      "reason": "not the live lease"
     },
     "sessionTokenAsStep": {
       "ms": 0,
       "ok": false,
-      "reason": "no applicable key found in the JSON Web Key Set"
+      "reason": "jose ERR_JWKS_NO_MATCHING_KEY"
     },
     "signedWithSessionKey": {
       "ms": 0,
       "ok": false,
-      "reason": "signature verification failed"
+      "reason": "jose ERR_JWS_SIGNATURE_VERIFICATION_FAILED"
     },
     "typJWT": {
       "ms": 0,
       "ok": false,
-      "reason": "unexpected \"typ\" JWT header value"
+      "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED typ"
+    },
+    "kidAbsent": {
+      "ms": 0,
+      "ok": false,
+      "reason": "kid absent"
+    },
+    "audArray": {
+      "ms": 0,
+      "ok": false,
+      "reason": "aud not one string"
+    },
+    "issTrailingSlash": {
+      "ms": 0,
+      "ok": false,
+      "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED iss"
+    },
+    "longLived1h": {
+      "ms": 0,
+      "ok": false,
+      "reason": "lifetime 3600"
+    },
+    "lifetime61s": {
+      "ms": 0,
+      "ok": false,
+      "reason": "lifetime 61"
+    },
+    "missingIat": {
+      "ms": 0,
+      "ok": false,
+      "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED iat"
+    },
+    "missingExp": {
+      "ms": 0,
+      "ok": false,
+      "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED exp"
+    },
+    "futureIat30s": {
+      "ms": 0,
+      "ok": false,
+      "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED iat"
+    },
+    "futureIat4s": {
+      "kid": "s-msjJeOiE",
+      "lifetime": 60,
+      "ms": 0,
+      "ok": true
+    },
+    "expired4s": {
+      "kid": "s-msjJeOiE",
+      "lifetime": 60,
+      "ms": 0,
+      "ok": true
+    },
+    "expired7s": {
+      "ms": 0,
+      "ok": false,
+      "reason": "jose ERR_JWT_EXPIRED exp"
     },
     "expired45s": {
       "ms": 0,
       "ok": false,
-      "reason": "\"exp\" claim timestamp check failed"
+      "reason": "jose ERR_JWT_EXPIRED exp"
+    },
+    "jtiAbsent": {
+      "ms": 0,
+      "ok": false,
+      "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED jti"
+    },
+    "jtiNumber": {
+      "ms": 0,
+      "ok": false,
+      "reason": "jti"
+    },
+    "jtiShort": {
+      "ms": 0,
+      "ok": false,
+      "reason": "jti"
+    },
+    "genMismatch": {
+      "ms": 0,
+      "ok": false,
+      "reason": "not the live lease"
+    },
+    "repMismatch": {
+      "ms": 0,
+      "ok": false,
+      "reason": "not the live lease"
     }
+  },
+  "verifyStepCallers": {
+    "absentCaller": {
+      "ok": false,
+      "reason": "caller: no identity"
+    },
+    "unclaimedBearerSameSignIn": {
+      "ok": false,
+      "reason": "caller: token never claimed"
+    },
+    "callerOfAnotherSignIn": {
+      "ms": 0,
+      "ok": false,
+      "reason": "not the live lease"
+    },
+    "leaseEnded": {
+      "ok": false,
+      "reason": "caller: no lease"
+    }
+  },
+  "verifyStepConcurrent": {
+    "calls": 8,
+    "ok": 1,
+    "reasons": ["replayed"]
   },
   "verifySession": {
     "valid": {
-      "ok": true,
-      "sameAsCaller": true
+      "ok": true
     },
     "typJWT": {
       "ok": false,
-      "reason": "unexpected \"typ\" JWT header value"
+      "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED typ: unexpected \"typ\" JWT header value"
+    },
+    "typAbsent": {
+      "ok": false,
+      "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED typ: unexpected \"typ\" JWT header value"
     },
     "typStep": {
       "ok": false,
-      "reason": "unexpected \"typ\" JWT header value"
+      "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED typ: unexpected \"typ\" JWT header value"
+    },
+    "kidAbsent": {
+      "ok": false,
+      "reason": "kid absent"
+    },
+    "audArray": {
+      "ok": false,
+      "reason": "aud not one string"
+    },
+    "issTrailingSlash": {
+      "ok": false,
+      "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED iss: unexpected \"iss\" claim value"
+    },
+    "iatAbsent": {
+      "ok": false,
+      "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED iat: missing required \"iat\" claim"
+    },
+    "lifetime121s": {
+      "ok": false,
+      "reason": "lifetime 121"
+    },
+    "lifetime1y": {
+      "ok": false,
+      "reason": "lifetime 31536000"
+    },
+    "iatFuture30s": {
+      "ok": false,
+      "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED iat: \"iat\" claim timestamp check failed (it should be in the past)"
     },
     "iatOld300": {
       "ok": false,
-      "reason": "\"iat\" claim timestamp check failed (too far in the past)"
+      "reason": "jose ERR_JWT_EXPIRED iat: \"iat\" claim timestamp check failed (too far in the past)"
+    },
+    "tidAbsent": {
+      "ok": false,
+      "reason": "jose ERR_JWT_CLAIM_VALIDATION_FAILED tid: missing required \"tid\" claim"
+    },
+    "tidNotJti": {
+      "ok": false,
+      "reason": "jti/tid"
+    },
+    "jtiShort": {
+      "ok": false,
+      "reason": "jti/tid"
+    },
+    "roleUnknown": {
+      "ok": false,
+      "reason": "role"
+    },
+    "genString": {
+      "ok": false,
+      "reason": "gen/rep"
     }
   }
 }

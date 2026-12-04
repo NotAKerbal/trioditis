@@ -21,26 +21,33 @@ export async function httpQuery(token, fn = api.spike.whoami, args = {}, url = C
 }
 
 /**
- * Authenticate over the websocket: { auth: true | 'refused', identity }. The pinned backend answers
- * a token it refuses by closing the socket (auth_update_failed, close 1006), and the client then
- * reconnects with backoff and never reports false, so "not authenticated within timeoutMs" is
- * the refusal.
+ * Authenticate over the websocket and report how it ended, without guessing: every fetchToken
+ * call and onChange callback with its time (ms since start), and the completion source:
+ * 'onChange:true', 'onChange:false' or 'timeout' (no callback within timeoutMs). After
+ * onChange(true) it also runs whoami, so "accepted" means the server answered as that identity.
  */
 export async function wsAuth(token, url = CONVEX_URL, timeoutMs = 6_000) {
   const client = new ConvexClient(url, { unsavedChangesWarning: false })
+  const t0 = Date.now()
+  const events = []
   try {
-    const auth = await new Promise((resolve) => {
-      const timer = setTimeout(() => resolve('refused'), timeoutMs)
+    const source = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve('timeout'), timeoutMs)
       client.setAuth(
-        async () => token,
+        async ({ forceRefreshToken }) => {
+          events.push({ ms: Date.now() - t0, event: 'fetchToken', forceRefreshToken })
+          return token
+        },
         (ok) => {
+          events.push({ ms: Date.now() - t0, event: 'onChange', ok })
           clearTimeout(timer)
-          resolve(ok ? true : 'refused')
+          resolve(`onChange:${ok}`)
         },
       )
     })
-    const identity = auth === true ? await client.query(api.spike.whoami, {}) : null
-    return { auth, identity }
+    const elapsedMs = Date.now() - t0
+    const identity = source === 'onChange:true' ? await client.query(api.spike.whoami, {}) : null
+    return { source, elapsedMs, events, identity }
   } finally {
     await client.close()
   }

@@ -1,6 +1,8 @@
 {
   "refresh": {
-    "seconds": 333,
+    "run": "refresh-1796409040558",
+    "seconds": 331,
+    "waitedForJobsUntilS": 460,
     "tokenFetches": 5,
     "events": [
       {
@@ -10,56 +12,51 @@
       },
       {
         "t": 0,
-        "event": "fetchToken",
-        "forceRefreshToken": true
-      },
-      {
-        "t": 0,
-        "event": "onChange",
-        "ok": true
-      },
-      {
-        "t": 0,
-        "event": "onChange",
-        "ok": true
-      },
-      {
-        "t": 1,
         "event": "claim",
         "version": 1,
         "changed": true
       },
       {
-        "t": 1,
+        "t": 0,
+        "event": "fetchToken",
+        "forceRefreshToken": true
+      },
+      {
+        "t": 0,
+        "event": "onChange",
+        "ok": true
+      },
+      {
+        "t": 0,
         "event": "claim",
         "version": 2,
         "changed": true
       },
       {
+        "t": 0,
+        "event": "onChange",
+        "ok": true
+      },
+      {
         "t": 110,
         "event": "fetchToken",
         "forceRefreshToken": true
       },
       {
         "t": 110,
-        "event": "onChange",
-        "ok": true
-      },
-      {
-        "t": 111,
         "event": "claim",
         "version": 3,
         "changed": true
       },
       {
-        "t": 220,
-        "event": "fetchToken",
-        "forceRefreshToken": true
+        "t": 110,
+        "event": "onChange",
+        "ok": true
       },
       {
         "t": 220,
-        "event": "onChange",
-        "ok": true
+        "event": "fetchToken",
+        "forceRefreshToken": true
       },
       {
         "t": 221,
@@ -68,43 +65,41 @@
         "changed": true
       },
       {
-        "t": 330,
-        "event": "fetchToken",
-        "forceRefreshToken": true
-      },
-      {
-        "t": 330,
+        "t": 221,
         "event": "onChange",
         "ok": true
+      },
+      {
+        "t": 331,
+        "event": "fetchToken",
+        "forceRefreshToken": true
       },
       {
         "t": 331,
         "event": "claim",
         "version": 5,
         "changed": true
+      },
+      {
+        "t": 331,
+        "event": "onChange",
+        "ok": true
       }
     ],
-    "viewerStates": [
-      "signed-out",
-      "signed-in"
-    ],
+    "viewerStates": ["signed-in"],
     "viewerTimeline": [
       {
         "t": 0,
-        "state": "signed-out"
-      },
-      {
-        "t": 1,
         "state": "signed-in",
         "version": 1
       },
       {
-        "t": 1,
+        "t": 0,
         "state": "signed-in",
         "version": 2
       },
       {
-        "t": 111,
+        "t": 110,
         "state": "signed-in",
         "version": 3
       },
@@ -119,13 +114,52 @@
         "version": 5
       }
     ],
+    "signedOutAfterFirstSignedIn": false,
     "reconnects": 0,
-    "viewerUpdates": 6,
-    "counterUpdates": 23,
+    "bumps": 22,
+    "counterUpdates": 22,
     "counterLast": {
-      "t": 318,
+      "t": 316,
       "v": 21
     },
-    "signedOutSeen": true
+    "expiryJobs": [
+      {
+        "version": 1,
+        "expiresAtS": 124,
+        "ranLateMs": 20,
+        "deleted": false,
+        "currentVersion": 3
+      },
+      {
+        "version": 2,
+        "expiresAtS": 124,
+        "ranLateMs": 13,
+        "deleted": false,
+        "currentVersion": 3
+      },
+      {
+        "version": 3,
+        "expiresAtS": 235,
+        "ranLateMs": 36,
+        "deleted": false,
+        "currentVersion": 4
+      },
+      {
+        "version": 4,
+        "expiresAtS": 345,
+        "ranLateMs": 19,
+        "deleted": false,
+        "currentVersion": 5
+      },
+      {
+        "version": 5,
+        "expiresAtS": 455,
+        "ranLateMs": 21,
+        "deleted": true,
+        "currentVersion": 5
+      }
+    ],
+    "problems": [],
+    "passed": true
   }
 }

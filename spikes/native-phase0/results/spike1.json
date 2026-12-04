@@ -1,235 +1,761 @@
 {
   "convexUrl": "http://127.0.0.1:3320",
-  "at": "2026-12-04T17:54:41.754Z",
+  "at": "2026-12-04T18:28:06.951Z",
+  "wsTimeoutMs": 15000,
   "cases": [
     {
       "name": "valid session token",
       "http": "accepted",
-      "ws": "accepted"
+      "ws": "accepted",
+      "wsSource": "onChange:true",
+      "wsElapsedMs": 246,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        },
+        {
+          "ms": 246,
+          "event": "fetchToken",
+          "forceRefreshToken": true
+        },
+        {
+          "ms": 246,
+          "event": "onChange",
+          "ok": true
+        }
+      ]
     },
     {
       "name": "valid, second key (rotation: not in JWKS)",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not decode token. The JWT's 'kid' (key ID) header doesn't match any key in the provider's JWKS, or the JWT signatur",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15001,
+      "wsEvents": [
+        {
+          "ms": 1,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "typ JWT",
       "http": "accepted",
-      "ws": "accepted"
+      "ws": "accepted",
+      "wsSource": "onChange:true",
+      "wsElapsedMs": 225,
+      "wsEvents": [
+        {
+          "ms": 1,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        },
+        {
+          "ms": 224,
+          "event": "fetchToken",
+          "forceRefreshToken": true
+        },
+        {
+          "ms": 224,
+          "event": "onChange",
+          "ok": true
+        }
+      ]
     },
     {
       "name": "typ absent",
       "http": "accepted",
-      "ws": "accepted"
+      "ws": "accepted",
+      "wsSource": "onChange:true",
+      "wsElapsedMs": 236,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        },
+        {
+          "ms": 231,
+          "event": "fetchToken",
+          "forceRefreshToken": true
+        },
+        {
+          "ms": 231,
+          "event": "onChange",
+          "ok": true
+        }
+      ]
     },
     {
       "name": "typ step (session aud and key)",
       "http": "accepted",
-      "ws": "accepted"
+      "ws": "accepted",
+      "wsSource": "onChange:true",
+      "wsElapsedMs": 231,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        },
+        {
+          "ms": 231,
+          "event": "fetchToken",
+          "forceRefreshToken": true
+        },
+        {
+          "ms": 231,
+          "event": "onChange",
+          "ok": true
+        }
+      ]
     },
     {
       "name": "kid absent",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not decode token. JWT may be missing a 'kid' (key ID) header.\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15001,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "kid unknown, signed by session key",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not decode token. The JWT's 'kid' (key ID) header doesn't match any key in the provider's JWKS, or the JWT signatur",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15000,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "kid known, wrong key (rogue)",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not decode token. The JWT's 'kid' (key ID) header doesn't match any key in the provider's JWKS, or the JWT signatur",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15000,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "key not in JWKS (unknown kid)",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not decode token. The JWT's 'kid' (key ID) header doesn't match any key in the provider's JWKS, or the JWT signatur",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15001,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "alg none",
       "http": "refused: {\"code\":\"NoAuthProvider\",\"message\":\"No auth provider found matching the given token\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15000,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "iss wrong",
       "http": "refused: {\"code\":\"NoAuthProvider\",\"message\":\"No auth provider found matching the given token\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15000,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "iss trailing slash",
       "http": "accepted",
-      "ws": "accepted"
+      "ws": "accepted",
+      "wsSource": "onChange:true",
+      "wsElapsedMs": 66,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        },
+        {
+          "ms": 66,
+          "event": "fetchToken",
+          "forceRefreshToken": true
+        },
+        {
+          "ms": 66,
+          "event": "onChange",
+          "ok": true
+        }
+      ]
     },
     {
       "name": "aud wrong (pass audience)",
       "http": "refused: {\"code\":\"NoAuthProvider\",\"message\":\"No auth provider found matching the given token\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15001,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "aud step",
       "http": "refused: {\"code\":\"NoAuthProvider\",\"message\":\"No auth provider found matching the given token\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15001,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "aud array incl. right one",
       "http": "accepted",
-      "ws": "accepted"
+      "ws": "accepted",
+      "wsSource": "onChange:true",
+      "wsElapsedMs": 54,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        },
+        {
+          "ms": 54,
+          "event": "fetchToken",
+          "forceRefreshToken": true
+        },
+        {
+          "ms": 54,
+          "event": "onChange",
+          "ok": true
+        }
+      ]
     },
     {
       "name": "aud absent",
       "http": "refused: {\"code\":\"NoAuthProvider\",\"message\":\"No auth provider found matching the given token\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15000,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "sub absent",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not verify token claim. Check that the JWT contains valid claims and matches your auth provider configuration.\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15001,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "step token (step typ, aud, key)",
       "http": "refused: {\"code\":\"NoAuthProvider\",\"message\":\"No auth provider found matching the given token\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15001,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "step token signed with session key",
       "http": "refused: {\"code\":\"NoAuthProvider\",\"message\":\"No auth provider found matching the given token\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15000,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "step aud, session typ+key",
       "http": "refused: {\"code\":\"NoAuthProvider\",\"message\":\"No auth provider found matching the given token\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15001,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "session aud, step key+typ",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not decode token. The JWT's 'kid' (key ID) header doesn't match any key in the provider's JWKS, or the JWT signatur",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15000,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "expired 1s ago",
       "http": "accepted",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 14999,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "expired 5s ago",
-      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token expired 6 seconds ago\"}",
-      "ws": "refused"
+      "http": "accepted",
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 14999,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "expired 10s ago",
-      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token expired 11 seconds ago\"}",
-      "ws": "refused"
+      "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token expired 10 seconds ago\"}",
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15001,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "expired 30s ago",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token expired 30 seconds ago\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15002,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "expired 59s ago",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token expired 59 seconds ago\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15001,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "expired 61s ago",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token expired 61 seconds ago\"}",
-      "ws": "refused"
+      "ws": "not authenticated (onChange:false)",
+      "wsSource": "onChange:false",
+      "wsElapsedMs": 5098,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        },
+        {
+          "ms": 5097,
+          "event": "fetchToken",
+          "forceRefreshToken": true
+        },
+        {
+          "ms": 5097,
+          "event": "onChange",
+          "ok": false
+        }
+      ]
     },
     {
       "name": "expired 90s ago",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token expired 90 seconds ago\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15000,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "expired 120s ago",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token expired 120 seconds ago\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15000,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "expired 300s ago",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token expired 300 seconds ago\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15000,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "iat 5s in the future",
       "http": "accepted",
-      "ws": "accepted"
+      "ws": "accepted",
+      "wsSource": "onChange:true",
+      "wsElapsedMs": 67,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        },
+        {
+          "ms": 66,
+          "event": "fetchToken",
+          "forceRefreshToken": true
+        },
+        {
+          "ms": 66,
+          "event": "onChange",
+          "ok": true
+        }
+      ]
     },
     {
       "name": "iat 30s in the future",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token will be valid in 30 seconds\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15001,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "iat 60s in the future",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token will be valid in 60 seconds\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15001,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "iat 61s in the future",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token will be valid in 61 seconds\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15001,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "iat 120s in the future",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token will be valid in 120 seconds\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15000,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "iat 300s in the future",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token will be valid in 300 seconds\"}",
-      "ws": "refused"
+      "ws": "not authenticated (onChange:false)",
+      "wsSource": "onChange:false",
+      "wsElapsedMs": 2024,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        },
+        {
+          "ms": 2021,
+          "event": "fetchToken",
+          "forceRefreshToken": true
+        },
+        {
+          "ms": 2022,
+          "event": "onChange",
+          "ok": false
+        }
+      ]
     },
     {
       "name": "iat 3600s in the future",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token will be valid in 3600 seconds\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 14999,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "nbf 30s in the future",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token will be valid in 30 seconds\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 15001,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "nbf 120s in the future",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not validate token: Token will be valid in 120 seconds\"}",
-      "ws": "refused"
+      "ws": "not authenticated (onChange:false)",
+      "wsSource": "onChange:false",
+      "wsElapsedMs": 9632,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        },
+        {
+          "ms": 9631,
+          "event": "fetchToken",
+          "forceRefreshToken": true
+        },
+        {
+          "ms": 9631,
+          "event": "onChange",
+          "ok": false
+        }
+      ]
     },
     {
       "name": "lifetime 1 h",
       "http": "accepted",
-      "ws": "accepted"
+      "ws": "accepted",
+      "wsSource": "onChange:true",
+      "wsElapsedMs": 77,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        },
+        {
+          "ms": 77,
+          "event": "fetchToken",
+          "forceRefreshToken": true
+        },
+        {
+          "ms": 77,
+          "event": "onChange",
+          "ok": true
+        }
+      ]
     },
     {
       "name": "lifetime 1 year",
       "http": "accepted",
-      "ws": "accepted"
+      "ws": "accepted",
+      "wsSource": "onChange:true",
+      "wsElapsedMs": 34,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        },
+        {
+          "ms": 34,
+          "event": "fetchToken",
+          "forceRefreshToken": true
+        },
+        {
+          "ms": 34,
+          "event": "onChange",
+          "ok": true
+        }
+      ]
     },
     {
       "name": "exp absent",
       "http": "refused: {\"code\":\"InvalidAuthHeader\",\"message\":\"Could not verify token claim. Check that the JWT contains valid claims and matches your auth provider configuration.\"}",
-      "ws": "refused"
+      "ws": "not authenticated (timeout)",
+      "wsSource": "timeout",
+      "wsElapsedMs": 14999,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        }
+      ]
     },
     {
       "name": "iat absent",
       "http": "accepted",
-      "ws": "accepted"
+      "ws": "accepted",
+      "wsSource": "onChange:true",
+      "wsElapsedMs": 24,
+      "wsEvents": [
+        {
+          "ms": 0,
+          "event": "fetchToken",
+          "forceRefreshToken": false
+        },
+        {
+          "ms": 24,
+          "event": "fetchToken",
+          "forceRefreshToken": true
+        },
+        {
+          "ms": 24,
+          "event": "onChange",
+          "ok": true
+        }
+      ]
     }
   ],
+  "wsRefusals": {
+    "n": 33,
+    "bySource": {
+      "timeout": 30,
+      "onChange:false": 3
+    },
+    "onChangeFalseElapsedMs": [5098, 2024, 9632],
+    "fetchTokenCalls": [1, 2]
+  },
+  "trailingSlashIdentityIssuer": "http://localhost:19180/",
   "exposedIdentity": {
-    "auth_time": 1796406888,
-    "cred": [
-      "X1jhOr91K704mlPkWAojjQ",
-      "VtknwuR4eBQsA0AhSTErog"
-    ],
+    "auth_time": 1796408947,
+    "cred": "<object>",
     "gen": 3,
     "issuer": "http://localhost:19180",
     "rep": 1,
     "role": "member",
     "sid": "<string>",
     "subject": "<string>",
+    "tid": "<string>",
     "tokenIdentifier": "<string>"
   },
   "exposedTypes": {
@@ -241,8 +767,11 @@
     "role": "string",
     "sid": "string",
     "subject": "string",
+    "tid": "string",
     "tokenIdentifier": "string"
   },
   "credRoundTrip": "array of strings",
-  "typVisible": false
+  "typVisible": false,
+  "jtiVisible": false,
+  "tidVisible": true
 }
