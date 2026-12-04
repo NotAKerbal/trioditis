@@ -211,6 +211,16 @@ export const boundSession = internalQuery({
   },
 })
 
+/** A sign-in's lease, for operations (`convex run`): its version and end, or null once ended. */
+export const leaseState = internalQuery({
+  args: { issuer: v.string(), subject: v.string(), sid: v.string() },
+  returns: v.union(v.null(), v.object({ version: v.number(), expiresAt: v.number() })),
+  handler: async (ctx, { issuer, subject, sid }) => {
+    const lease = await leaseOf(ctx, issuer, subject, sid)
+    return lease ? { version: lease.version, expiresAt: lease.expiresAt } : null
+  },
+})
+
 /** Step tokens past their end can't be redeemed anyway; their rows go after a margin. */
 export const pruneStepTokens = internalMutation({
   args: {},

@@ -261,8 +261,11 @@ describe('leases', () => {
     const lease = await t.run((ctx) => ctx.db.query('coreLeases').unique())
     await t.mutation(internal.coreIdentity.expireLease, { id: lease!._id, version: 1 })
     expect(await b.as.query(api.coreIdentity.viewer, {})).toMatchObject({ state: 'signed-in' })
+    const key = { issuer: ISSUER, subject: b.who.sub, sid: b.who.sid }
+    expect(await t.query(internal.coreIdentity.leaseState, key)).toEqual({ version: 2, expiresAt: lease!.expiresAt })
     await t.mutation(internal.coreIdentity.expireLease, { id: lease!._id, version: 2 })
     expect(await b.as.query(api.coreIdentity.viewer, {})).toMatchObject({ state: 'signed-out' })
+    expect(await t.query(internal.coreIdentity.leaseState, key)).toBeNull()
   })
 })
 
