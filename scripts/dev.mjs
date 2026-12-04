@@ -217,7 +217,15 @@ try {
   privateDir(resolve(backendDir, '.convex'))
   if (!configured()) {
     step(`Creating a local backend for this checkout on ports ${ports.convexCloud} and ${ports.convexSite}`)
-    run('pnpm', convex('dev', '--once', '--typecheck', 'disable', '--tail-logs', 'disable', ...portArgs), localConvex)
+    // Its first push needs the Core identity variables auth.config.ts names, which can only be
+    // set once the backend exists (Convex refuses an auth config that names an unset variable):
+    // a refused first push still leaves the backend made, and the run below pushes again.
+    try {
+      run('pnpm', convex('dev', '--once', '--typecheck', 'disable', '--tail-logs', 'disable', ...portArgs), localConvex)
+    } catch (error) {
+      if (!configured()) throw error
+      setConvexEnv(LOCAL_IDENTITY, localConvex)
+    }
   }
   assertLocalBackend()
 
