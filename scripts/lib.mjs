@@ -66,6 +66,18 @@ export const environments = {
 
 // Every dev instance and preview gets this account, so there is something to sign in with
 // straight away. Those backends hold throwaway data only. Nightly never gets it.
+/**
+ * Core identity off (ADR 0016 of the v2 repository): Messages' own accounts sign people in, and
+ * the inert issuer and an empty key set let packages/backend/convex/auth.config.ts deploy while
+ * refusing every Core token. deploy/scripts/deploy-functions.sh sets the same for a standalone
+ * install.
+ */
+export const LOCAL_IDENTITY = {
+  TRIODITIS_IDENTITY: 'local',
+  TRIODITIS_CORE_ISSUER: 'https://core-identity-off.invalid',
+  TRIODITIS_CORE_JWKS: 'data:application/json;base64,eyJrZXlzIjpbXX0=',
+}
+
 export const TESTER = { name: 'Dev Tester', email: 'tester@trioditis.test', password: 'trioditis-dev-tester' }
 
 /** The environment for a child: ours, with `extra` added and the names in `unset` removed. */

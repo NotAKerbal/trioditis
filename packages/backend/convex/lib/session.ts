@@ -1,7 +1,9 @@
 import { ConvexError } from 'convex/values'
 import type { GenericCtx } from '@convex-dev/better-auth'
-import { components } from '../_generated/api'
+import { components, internal } from '../_generated/api'
 import type { DataModel } from '../_generated/dataModel'
+import type { ActionCtx, QueryCtx } from '../_generated/server'
+import { boundCaller, identityMode, stillLive } from './coreIdentity'
 
 // Who is signed in. Kept apart from auth.ts, which loads Better Auth and its plugins: a
 // module is loaded afresh for each call, so a function that only needs to know who is signed
@@ -19,11 +21,33 @@ import type { DataModel } from '../_generated/dataModel'
 export async function currentSession(
   ctx: GenericCtx<DataModel>,
 ): Promise<{ userId: string; sessionId: string } | null> {
+  // Signed in by Core (ADR 0016 of the v2 repository): Messages' own accounts count for nothing.
+  if (identityMode() === 'core') return await coreSession(ctx)
   const identity = await ctx.auth.getUserIdentity()
   const sessionId = identity?.sessionId
   if (!identity || typeof sessionId !== 'string') return null
   const live = await ctx.runQuery(components.betterAuth.sessions.live, { sessionId, userId: identity.subject })
   return live ? { userId: identity.subject, sessionId } : null
+}
+
+/**
+ * The Core branch: the caller bound to a token `coreIdentity.claim` verified, of its sign-in's live
+ * lease (lib/coreIdentity.ts). Its `sessionId` is the Core sign-in's `sid`, which writes bind to as
+ * they bind to a Better Auth session. A query reads only the lease and token rows, so it re-runs
+ * signed out when the lease's expiry deletes them; a mutation or an action also checks the lease's
+ * and the token's ends against the clock, so a late scheduler can't keep writes alive.
+ */
+async function coreSession(ctx: GenericCtx<DataModel>): Promise<{ userId: string; sessionId: string } | null> {
+  if ('db' in ctx) {
+    const bound = await boundCaller(ctx as QueryCtx)
+    if (!bound.ok) return null
+    // A mutation (it can schedule); a query can't, and reads only the rows.
+    if ('scheduler' in ctx && stillLive(bound.lease, bound.token, Date.now())) return null
+    return { userId: bound.lease.userId, sessionId: bound.lease.sid }
+  }
+  const bound = await (ctx as ActionCtx).runQuery(internal.coreIdentity.boundSession, {})
+  if (!bound || stillLive(bound, bound, Date.now())) return null
+  return { userId: bound.userId, sessionId: bound.sid }
 }
 
 /**

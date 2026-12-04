@@ -11,5 +11,7 @@ crons.interval('prune chat starts', { hours: 1 }, internal.newChats.prune, {})
 crons.interval('forget old cancelled messages', { hours: 6 }, internal.scheduled.forgetOldCancelled, {})
 // How quickly the server answers a small query of its own, for Settings → Admin → Server health.
 crons.interval('time the server', { minutes: 1 }, internal.health.probe, {})
+// A redeemed step token can't be used again once it has expired; its row goes after a margin.
+crons.interval('prune step tokens', { minutes: 10 }, internal.coreIdentity.pruneStepTokens, {})
 
 export default crons

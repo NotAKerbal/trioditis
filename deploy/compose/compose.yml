@@ -125,6 +125,13 @@ services:
       TRIODITIS_NETWORKS: ${TRIODITIS_NETWORKS:?}
       BRIDGE_PUBLIC_KEY: ${BRIDGE_PUBLIC_KEY:?}
       AGENT_ACCESS_PUBLIC_KEY: ${AGENT_ACCESS_PUBLIC_KEY:?}
+      # Core identity (a household Core signs people in; deploy-functions.sh): set only when a
+      # Trioditis install's project.sh applies it. Unset, Messages' own accounts sign people in.
+      TRIODITIS_IDENTITY: ${TRIODITIS_IDENTITY:-}
+      TRIODITIS_CORE_ISSUER: ${TRIODITIS_CORE_ISSUER:-}
+      TRIODITIS_CORE_JWKS: ${TRIODITIS_CORE_JWKS:-}
+      TRIODITIS_CORE_STEP_JWKS: ${TRIODITIS_CORE_STEP_JWKS:-}
+      TRIODITIS_RESTORE_EPOCH: ${TRIODITIS_RESTORE_EPOCH:-}
       # The updater's secret reaches the backend only while the updater is on (--updater).
       TRIODITIS_UPDATER: ${INSTALL_UPDATER:-0}
       UPDATER_SECRET: ${UPDATER_SECRET:-}

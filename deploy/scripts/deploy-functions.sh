@@ -34,9 +34,28 @@ TRIODITIS_VERSION=$(cat /srv/runtime/version 2>/dev/null || true)
 printf '%s\n' "$TRIODITIS_VERSION" | grep -Eqx '[0-9a-f]{40}' || TRIODITIS_VERSION=unknown
 export TRIODITIS_VERSION
 
+# Core identity (ADR 0016 of the v2 repository): with TRIODITIS_IDENTITY=core, a household
+# Core signs people in, and its issuer, public token keys (data: JWKS) and Messages' restore epoch
+# are required. Otherwise (a standalone install) Messages' own accounts sign people in, and the
+# inert issuer and an empty key set stand in, so auth.config.ts deploys (Convex refuses one that
+# names an unset variable) and every Core token is refused.
+if [ "${TRIODITIS_IDENTITY:-local}" = core ]; then
+  core_names='TRIODITIS_IDENTITY TRIODITIS_CORE_ISSUER TRIODITIS_CORE_JWKS TRIODITIS_CORE_STEP_JWKS
+    TRIODITIS_RESTORE_EPOCH'
+else
+  TRIODITIS_IDENTITY=local
+  TRIODITIS_CORE_ISSUER=https://core-identity-off.invalid
+  TRIODITIS_CORE_JWKS='data:application/json;base64,eyJrZXlzIjpbXX0='
+  TRIODITIS_CORE_STEP_JWKS='data:application/json;base64,eyJrZXlzIjpbXX0='
+  TRIODITIS_RESTORE_EPOCH=0
+  export TRIODITIS_IDENTITY TRIODITIS_CORE_ISSUER TRIODITIS_CORE_JWKS TRIODITIS_CORE_STEP_JWKS TRIODITIS_RESTORE_EPOCH
+  core_names='TRIODITIS_IDENTITY TRIODITIS_CORE_ISSUER TRIODITIS_CORE_JWKS TRIODITIS_CORE_STEP_JWKS
+    TRIODITIS_RESTORE_EPOCH'
+fi
+
 # What the functions read. Private keys and the admin key stay out: no function needs them.
-names='SITE_URL BETTER_AUTH_SECRET GATEWAY_SECRET TRIODITIS_SETUP_TOKEN TRIODITIS_NETWORKS
-  BRIDGE_PUBLIC_KEY AGENT_ACCESS_PUBLIC_KEY TRIODITIS_VERSION'
+names="SITE_URL BETTER_AUTH_SECRET GATEWAY_SECRET TRIODITIS_SETUP_TOKEN TRIODITIS_NETWORKS
+  BRIDGE_PUBLIC_KEY AGENT_ACCESS_PUBLIC_KEY TRIODITIS_VERSION $core_names"
 # The updater's secret only while the updater is on; its calls are refused without it.
 if [ "${TRIODITIS_UPDATER:-0}" = 1 ]; then names="$names UPDATER_SECRET"; fi
 for name in $names; do

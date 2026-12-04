@@ -48,8 +48,61 @@ export default defineSchema({
      * so a sign-in with the old password that races a reset never keeps a session.
      */
     credentialVersion: v.optional(v.number()),
+    /**
+     * Core identity (TRIODITIS_IDENTITY=core; coreIdentity.ts): the Core that signs this person in
+     * (its SITE_URL origin) and their immutable Core person id. A member is found by these, never
+     * by email, and its `userId` never changes. Unset for members of Messages' own accounts.
+     */
+    identityIssuer: v.optional(v.string()),
+    identitySubject: v.optional(v.string()),
+    /** The highest Core access generation any claim of this person carried (monotonic). */
+    identityGeneration: v.optional(v.number()),
     createdAt: v.number(),
-  }).index('by_userId', ['userId']),
+  })
+    .index('by_userId', ['userId'])
+    .index('by_identity', ['identityIssuer', 'identitySubject']),
+
+  /**
+   * One Core sign-in's lease (coreIdentity.ts): moved by each claim of a newer token, ended by a
+   * job scheduled for its version at `expiresAt` (the newest token's exp + 5 s). Live queries read
+   * it, so its deletion re-runs them signed out.
+   */
+  coreLeases: defineTable({
+    issuer: v.string(),
+    subject: v.string(),
+    sid: v.string(),
+    userId: v.string(),
+    gen: v.number(),
+    rep: v.number(),
+    lastIat: v.number(),
+    expiresAt: v.number(),
+    version: v.number(),
+  }).index('by_key', ['issuer', 'subject', 'sid']),
+
+  /**
+   * The tokens `claim` verified, by `tid`: every call's bearer must be one of these, of its own
+   * sign-in's lease (lib/coreIdentity.ts' boundCaller). Deleted with the lease, or once past
+   * their end.
+   */
+  coreLeaseTokens: defineTable({
+    issuer: v.string(),
+    subject: v.string(),
+    sid: v.string(),
+    tid: v.string(),
+    gen: v.number(),
+    rep: v.number(),
+    exp: v.number(),
+  })
+    .index('by_tid', ['tid'])
+    .index('by_key', ['issuer', 'subject', 'sid']),
+
+  /** Redeemed step tokens' `jti`s, each used once (lib/coreIdentity.ts' redeemStepToken). */
+  stepTokens: defineTable({
+    jti: v.string(),
+    exp: v.number(),
+  })
+    .index('by_jti', ['jti'])
+    .index('by_exp', ['exp']),
 
   /**
    * Members an admin removed whose network accounts may still be signed in on a bridge host. Kept

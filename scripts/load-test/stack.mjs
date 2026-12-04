@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { resolve } from 'node:path'
-import { backendDir, root, x25519 } from '../lib.mjs'
+import { backendDir, LOCAL_IDENTITY, root, x25519 } from '../lib.mjs'
 
 /** The image a service runs in deploy/compose/compose.yml, so the test can't drift from what's deployed. */
 export function composeImage(service, text = readFileSync(resolve(root, 'deploy/compose/compose.yml'), 'utf8')) {
@@ -271,6 +271,7 @@ export async function startStack({ name, networks, keep = false, log = console.l
       TRIODITIS_NETWORKS: networks.join(','),
       BRIDGE_PUBLIC_KEY: bridge.publicKey,
       AGENT_ACCESS_PUBLIC_KEY: agent.publicKey,
+      ...LOCAL_IDENTITY,
       TRIODITIS_VERSION: 'load-test',
     }
     await deployFunctions({ convexUrl, adminKey, env, log })

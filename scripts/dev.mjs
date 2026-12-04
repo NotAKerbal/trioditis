@@ -50,6 +50,7 @@ import {
   root,
   run,
   runMigrations,
+  LOCAL_IDENTITY,
   setConvexEnv,
   signInPassword,
   start,
@@ -232,6 +233,8 @@ try {
     TRIODITIS_DEMO: demo ? '1' : undefined,
     BRIDGE_PUBLIC_KEY: secrets.BRIDGE_PUBLIC_KEY,
     AGENT_ACCESS_PUBLIC_KEY: secrets.AGENT_ACCESS_PUBLIC_KEY,
+    // Messages' own accounts: Core identity off (packages/backend/convex/auth.config.ts).
+    ...LOCAL_IDENTITY,
   }
   // With values: an agent running this gets names only otherwise. They stay in this process.
   const existing = new Map(

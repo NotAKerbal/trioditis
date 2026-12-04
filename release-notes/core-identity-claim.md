@@ -1,0 +1,1 @@
+Internal: A Trioditis household can sign people in to Messages with its own sign-in (Core identity, off unless an install turns it on): Messages checks each Core token itself, keeps a short lease per sign-in, binds every call to a token it checked, and makes one member per Core person.
