@@ -70,10 +70,7 @@ describe('coreIdentity.claim', () => {
   it('keeps one member per Core person across sign-ins, and never matches by anything else', async () => {
     const t = setup()
     const who = person()
-    const [a, b] = await Promise.all([
-      signInCore(t, keys, who),
-      signInCore(t, keys, { sub: who.sub, sid: newSid() }),
-    ])
+    const [a, b] = await Promise.all([signInCore(t, keys, who), signInCore(t, keys, { sub: who.sub, sid: newSid() })])
     expect(a.userId).toBe(b.userId)
     const other = await signInCore(t, keys, person())
     expect(other.userId).not.toBe(a.userId)
@@ -311,7 +308,7 @@ describe('step tokens', () => {
       ['another generation', step({ gen: 5 }), 'unlock', null],
       ['another restore epoch', step({ rep: 2 }), 'unlock', null],
       ['another sign-in', step({ sid: newSid() }), 'unlock', null],
-      ['a numeric jti', step({ jti: 12345678901234567 }), 'unlock', null],
+      ['a numeric jti', step({ jti: 1234567890123456 }), 'unlock', null],
       ['an unknown op', step({ op: 'drop-tables' }), 'drop-tables', null],
     ]
     for (const [name, pending, op, otherCtx] of cases) {
@@ -329,7 +326,9 @@ describe('step tokens', () => {
     const sam = await signInCore(t, keys)
     const fresh = await mint(keys, { kind: 'step', person: sam.who })
     // No caller.
-    await expect(t.mutation(api.coreIdentity.probeStep, { token: fresh.token, op: 'unlock', ctx: fresh.claims.ctx as string })).rejects.toThrow()
+    await expect(
+      t.mutation(api.coreIdentity.probeStep, { token: fresh.token, op: 'unlock', ctx: fresh.claims.ctx as string }),
+    ).rejects.toThrow()
     // A caller whose bearer was never claimed.
     const unclaimed = await mint(keys, { person: sam.who })
     expect(await redeem(caller(t, unclaimed.claims), fresh.token, 'unlock', fresh.claims.ctx as string)).toBe(

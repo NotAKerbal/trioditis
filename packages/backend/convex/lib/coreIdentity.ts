@@ -163,7 +163,10 @@ function commonChecks(
  * `exp - iat` at most 120 s, 5 s of skew either way, and `tid` equal to `jti`. The claims, or the
  * reason it was refused.
  */
-export async function verifySessionToken(token: string, nowMs = Date.now()): Promise<SessionClaims | { reason: string }> {
+export async function verifySessionToken(
+  token: string,
+  nowMs = Date.now(),
+): Promise<SessionClaims | { reason: string }> {
   const issuer = coreIssuer()
   const keys = keySet(process.env.TRIODITIS_CORE_JWKS)
   if (!issuer || !keys) return { reason: 'Core identity is off' }
@@ -271,8 +274,7 @@ export function leaseOf(ctx: QueryCtx, issuer: string, subject: string, sid: str
 }
 
 export type Bound =
-  | { ok: true; lease: Doc<'coreLeases'>; token: Doc<'coreLeaseTokens'> }
-  | { ok: false; reason: string }
+  { ok: true; lease: Doc<'coreLeases'>; token: Doc<'coreLeaseTokens'> } | { ok: false; reason: string }
 
 /**
  * The caller, bound (ADR §1): a Core identity of the trusted issuer, the live lease of its exact

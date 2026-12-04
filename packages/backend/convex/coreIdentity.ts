@@ -200,10 +200,7 @@ export const viewer = query({
 /** For actions (lib/session.ts): the bound caller's lease and token ends, or null. */
 export const boundSession = internalQuery({
   args: {},
-  returns: v.union(
-    v.null(),
-    v.object({ userId: v.string(), sid: v.string(), expiresAt: v.number(), exp: v.number() }),
-  ),
+  returns: v.union(v.null(), v.object({ userId: v.string(), sid: v.string(), expiresAt: v.number(), exp: v.number() })),
   handler: async (ctx) => {
     const bound = await boundCaller(ctx)
     if (!bound.ok) return null

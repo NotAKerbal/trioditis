@@ -92,13 +92,20 @@ export async function mint(keys: Keys, opts: Mint = {}) {
     iat: now,
     exp: now + (kind === 'step' ? 60 : 120),
     jti,
-    ...(kind === 'step' ? { op: 'unlock', ctx: newCtx() } : { role: 'member', auth_time: now - 30, cred: [], tid: jti }),
+    ...(kind === 'step'
+      ? { op: 'unlock', ctx: newCtx() }
+      : { role: 'member', auth_time: now - 30, cred: [], tid: jti }),
     ...opts.claims,
   }
   // `tid` follows an overridden `jti` unless the case sets it.
   if (kind === 'session' && opts.claims && 'jti' in opts.claims && !('tid' in opts.claims)) claims.tid = claims.jti
   for (const [k, value] of Object.entries(claims)) if (value === undefined) delete claims[k]
-  const header: Record<string, unknown> = { alg: 'ES256', typ: kind === 'step' ? STEP_TYP : SESSION_TYP, kid: key.kid, ...opts.header }
+  const header: Record<string, unknown> = {
+    alg: 'ES256',
+    typ: kind === 'step' ? STEP_TYP : SESSION_TYP,
+    kid: key.kid,
+    ...opts.header,
+  }
   for (const [k, value] of Object.entries(header)) if (value === undefined) delete header[k]
   const token = await new SignJWT(claims).setProtectedHeader(header as { alg: string }).sign(key.privateKey)
   return { token, claims }
