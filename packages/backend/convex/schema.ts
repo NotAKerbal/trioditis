@@ -31,6 +31,14 @@ export default defineSchema({
     identityPublicKey: v.optional(v.string()),
     identityKid: v.optional(v.string()),
     /**
+     * The identity's Ed25519 signing key (SK), base64url: every proof of possession is its
+     * signature (lib/proof.ts). Set with the identity at setup, or, for a member from before
+     * signing keys, by the one legacy proof (`keys.addSigningKey`).
+     */
+    signingPublicKey: v.optional(v.string()),
+    /** The identity version `kv` its wraps and devices are bound to; 1 until a rotation. */
+    identityVersion: v.optional(v.number()),
+    /**
      * The highest revision any of the person's key backups has had. Each new or replaced
      * backup takes the next one, so a revision is never reused, even for a passkey backup
      * removed and made again.
@@ -441,13 +449,62 @@ export default defineSchema({
    * public key for the device to open. Only its hash is kept, for five minutes, and it works
    * once.
    */
+  /**
+   * Legacy proofs (ADR 0016 §3): the one sealed challenge a member from before signing keys
+   * opens to add SK (`keys.legacyChallenge`). `hash` is of the exact plaintext sealed.
+   */
   keyChallenges: defineTable({
     userId: v.string(),
     hash: v.string(),
     /** The public key it was sealed to: a proof counts only for that key. */
     publicKey: v.string(),
+    /** The signing key the plaintext names, which the answer must be signed by. */
+    signingPublicKey: v.optional(v.string()),
     expiresAt: v.number(),
   }).index('by_user', ['userId']),
+
+  /**
+   * Challenges for signature proofs (lib/proof.ts): 32 random bytes, two minutes, single use,
+   * bound when issued to the person, the kind of key that signs (`sk` or a device's `K_sig`), the
+   * operation, the sign-in (`sid`: the lease's, or the Better Auth session's), in core mode the
+   * lease's version, generation and epoch, the identity version and, for a device, the device.
+   */
+  proofChallenges: defineTable({
+    userId: v.string(),
+    kind: v.union(v.literal('sk'), v.literal('device')),
+    op: v.string(),
+    sid: v.string(),
+    leaseVersion: v.optional(v.number()),
+    gen: v.optional(v.number()),
+    rep: v.optional(v.number()),
+    kv: v.number(),
+    deviceId: v.optional(v.string()),
+    nonce: v.string(),
+    expiresAt: v.number(),
+  })
+    .index('by_user', ['userId'])
+    .index('by_nonce', ['nonce']),
+
+  /**
+   * Trusted devices (ADR 0016 §3): a device keeps its copy of the identity, `C`, encrypted under
+   * its own non-extractable key and a key derived from `share`, which is released only to its
+   * own `K_sig` signature (`sigPublicKey`) from its person's live lease. The server never holds
+   * `C`, and `share` alone opens nothing. A revoked device keeps its row without a share.
+   */
+  devices: defineTable({
+    userId: v.string(),
+    deviceId: v.string(),
+    label: v.string(),
+    platform: v.literal('web'),
+    sigPublicKey: v.string(),
+    share: v.optional(v.string()),
+    kv: v.number(),
+    createdAt: v.number(),
+    lastUnlockAt: v.optional(v.number()),
+    revokedAt: v.optional(v.number()),
+  })
+    .index('by_user', ['userId'])
+    .index('by_deviceId', ['deviceId']),
 
   /**
    * Messages to send later. At `sendAt` each becomes an ordinary send in the outbox. Until

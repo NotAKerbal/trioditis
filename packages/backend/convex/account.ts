@@ -11,12 +11,16 @@ import {
   backupsOf,
   checkReplacement,
   checkWrapped,
-  consumeProof,
+  commitLegacyProof,
   credentialOf,
-  issueChallenge,
+  issueLegacyChallenge,
+  legacyArg,
   memberById,
+  proofArg,
   replaceBackup,
 } from './keys'
+import { passwordFields } from './lib/proofFields'
+import { identityVersion, issueNonce, proofMessage, refuseProof, takeNonce, verifyEd25519 } from './lib/proof'
 
 // Changing the password, which is two things that must stay in step: the sign-in password
 // (what `authPassword` derives; Better Auth keeps a hash of it) and the key backup wrapped by
@@ -53,7 +57,7 @@ export const changePassword = action({
     currentAuthPassword: v.string(),
     newAuthPassword: v.string(),
     newWrap: v.object({ nonce: v.string(), ct: v.string(), params: passwordParams }),
-    proof: v.string(),
+    proof: proofArg,
     expectedRevision: v.number(),
     sessionId: v.optional(v.string()),
   },
@@ -165,15 +169,37 @@ export const resetInfo = query({
   },
 })
 
-/** A challenge sealed to the account's key, for the reset page to prove it opened the key. */
+/** What a reset proof's challenge is bound to: the reset itself stands for the sign-in. */
+const resetBinding = (member: Doc<'members'>, resetId: string) => ({
+  userId: member.userId,
+  kind: 'sk' as const,
+  op: 'reset',
+  sid: `reset/${resetId}`,
+  kv: identityVersion(member),
+})
+
+/**
+ * A challenge for the reset page to prove it opened the key: for a key with a signing key, a
+ * nonce to sign (with `sid`, the reset, standing for the sign-in a proof names); for one from
+ * before signing keys, the sealed legacy challenge for `signingPublicKey`, which the reset then
+ * commits (keys.ts, the last legacy proof).
+ */
 export const resetChallenge = mutation({
-  args: { token: v.string() },
-  returns: v.object({ sealed: v.string(), expiresAt: v.number() }),
-  handler: async (ctx, { token }) => {
+  args: { token: v.string(), signingPublicKey: v.optional(v.string()) },
+  returns: v.union(
+    v.object({ kind: v.literal('signature'), nonce: v.string(), sid: v.string(), expiresAt: v.number() }),
+    v.object({ kind: v.literal('legacy'), sealed: v.string(), expiresAt: v.number() }),
+  ),
+  handler: async (ctx, { token, signingPublicKey }) => {
     const reset = await requireReset(ctx, token)
     const member = await memberById(ctx, reset.userId)
     if (!member.identityPublicKey) throw new ConvexError('This account has no key to prove.')
-    return await issueChallenge(ctx, member.userId, member.identityPublicKey)
+    if (!member.signingPublicKey) {
+      if (!signingPublicKey) throw new ConvexError('Open your key with your recovery key first.')
+      return { kind: 'legacy' as const, ...(await issueLegacyChallenge(ctx, member, signingPublicKey)) }
+    }
+    const binding = resetBinding(member, reset._id)
+    return { kind: 'signature' as const, sid: binding.sid, ...(await issueNonce(ctx, binding)) }
   },
 })
 
@@ -184,7 +210,12 @@ export const resetChallenge = mutation({
  * revision now, which the commit checks again.
  */
 export const checkPasswordReset = internalMutation({
-  args: { token: v.string(), newWrap: v.optional(newWrap), proof: v.optional(v.string()) },
+  args: {
+    token: v.string(),
+    newWrap: v.optional(newWrap),
+    proof: v.optional(proofArg),
+    legacy: v.optional(legacyArg),
+  },
   returns: v.object({ userId: v.string(), expectedRevision: v.union(v.null(), v.number()) }),
   handler: async (ctx, args) => {
     const reset = await requireReset(ctx, args.token)
@@ -193,11 +224,21 @@ export const checkPasswordReset = internalMutation({
       if (args.newWrap) throw new ConvexError('This account has no key to back up.')
       return { userId: member.userId, expectedRevision: null }
     }
-    if (!args.newWrap || !args.proof) throw new ConvexError('Open your key with your recovery key first.')
+    if (!args.newWrap || !(args.proof || args.legacy))
+      throw new ConvexError('Open your key with your recovery key first.')
     checkWrapped(args.newWrap)
     const expectedRevision = passwordRevision(await backupsOf(ctx, member.userId), member.identityKid)
     await checkReplacement(ctx, member, { kind: 'password', expectedRevision, params: args.newWrap.params })
-    await consumeProof(ctx, member.userId, args.proof, member.identityPublicKey)
+    if (member.signingPublicKey) {
+      if (!args.proof) return refuseProof('proof')
+      const binding = resetBinding(member, reset._id)
+      const nonce = await takeNonce(ctx, args.proof.nonce, binding)
+      const message = proofMessage({ iss: 'local', ...binding }, nonce, passwordFields(args.newWrap))
+      if (!verifyEd25519(args.proof.signature, message, member.signingPublicKey)) refuseProof('signature')
+    } else {
+      if (!args.legacy) return refuseProof('legacy proof')
+      await commitLegacyProof(ctx, member, args.legacy)
+    }
     return { userId: member.userId, expectedRevision }
   },
 })
@@ -259,7 +300,8 @@ export const commitPasswordReset = internalMutation({
  * the recovery key (`resetInfo`'s recovery backup), wraps it with the new password (`newWrap`,
  * fresh `newPasswordParams()`, never weaker than the backup it replaces), proves it holds the key
  * (`proof`, from `resetChallenge`), and derives `newAuthPassword` with `authPassword` and
- * `resetInfo`'s email. An account with no key yet sends neither `newWrap` nor `proof`. On success
+ * `resetInfo`'s email. An account with no key yet sends neither `newWrap` nor `proof`; one from
+ * before signing keys sends `legacy` (the opened legacy challenge) instead of `proof`. On success
  * every session ends; sign in with the new password.
  */
 export const resetPassword = action({
@@ -267,7 +309,8 @@ export const resetPassword = action({
     token: v.string(),
     newAuthPassword: v.string(),
     newWrap: v.optional(newWrap),
-    proof: v.optional(v.string()),
+    proof: v.optional(proofArg),
+    legacy: v.optional(legacyArg),
   },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
@@ -275,6 +318,7 @@ export const resetPassword = action({
       token: args.token,
       newWrap: args.newWrap,
       proof: args.proof,
+      legacy: args.legacy,
     })
     const current = await ctx.runQuery(internal.account.credential, { userId })
     if (!current) throw new ConvexError('This account has no password to reset.')

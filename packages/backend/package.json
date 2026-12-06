@@ -8,7 +8,8 @@
     "./api": "./convex/_generated/api.js",
     "./dataModel": "./convex/_generated/dataModel.d.ts",
     "./validators": "./convex/validators.ts",
-    "./envelope": "./convex/lib/envelope.ts"
+    "./envelope": "./convex/lib/envelope.ts",
+    "./proofFields": "./convex/lib/proofFields.ts"
   },
   "scripts": {
     "dev": "convex dev --tail-logs disable",

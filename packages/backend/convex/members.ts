@@ -316,7 +316,7 @@ export const removeMember = mutation({
     const userId = member.userId
     const user = await anyUserById(ctx, userId)
     await ctx.db.delete(member._id)
-    for (const table of ['keyBackups', 'keyChallenges', 'passwordResets'] as const) {
+    for (const table of ['keyBackups', 'keyChallenges', 'proofChallenges', 'devices', 'passwordResets'] as const) {
       const rows = await ctx.db
         .query(table)
         .withIndex('by_user', (q) => q.eq('userId', userId))

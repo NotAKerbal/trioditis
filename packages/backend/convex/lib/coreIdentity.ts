@@ -129,9 +129,14 @@ export type StepClaims = {
   rep: number
   op: StepOp
   ctx: string
+  /** When the Core sign-in it was issued for signed in (s). */
+  authTime: number
   iat: number
   exp: number
 }
+
+/** `setup` needs a Core sign-in this recent (ADR §1, Fresh verification). */
+export const SETUP_AUTH_MAX_S = 10 * 60
 
 /**
  * A refusal's reason, from jose's error: its code and the claim it names, never a value the
@@ -250,7 +255,7 @@ export async function verifyStepToken(token: string, nowMs = Date.now()): Promis
       maxTokenAge: STEP_LIFETIME_S,
       clockTolerance: SKEW_S,
       currentDate: new Date(nowMs),
-      requiredClaims: ['iat', 'exp', 'jti', 'sub', 'sid', 'gen', 'rep', 'op', 'ctx'],
+      requiredClaims: ['iat', 'exp', 'jti', 'sub', 'sid', 'gen', 'rep', 'op', 'ctx', 'auth_time'],
     })
     payload = verified.payload as Record<string, unknown>
     header = verified.protectedHeader as Record<string, unknown>
@@ -264,6 +269,8 @@ export async function verifyStepToken(token: string, nowMs = Date.now()): Promis
   const op = payload.op
   if (typeof op !== 'string' || !(STEP_OPS as readonly string[]).includes(op)) return { reason: 'op' }
   if (typeof payload.ctx !== 'string' || !STEP_CTX.test(payload.ctx)) return { reason: 'ctx' }
+  const authTime = payload.auth_time
+  if (!isInt(authTime) || authTime > (payload.iat as number) + SKEW_S) return { reason: 'auth_time' }
   return {
     iss: payload.iss as string,
     sub: payload.sub as string,
@@ -273,6 +280,7 @@ export async function verifyStepToken(token: string, nowMs = Date.now()): Promis
     rep: payload.rep as number,
     op: op as StepOp,
     ctx: payload.ctx,
+    authTime,
     iat: payload.iat as number,
     exp: payload.exp as number,
   }
@@ -344,7 +352,8 @@ export const STEP_REFUSED = 'stepRefused'
  * `jti` can't be used twice (concurrent redemptions: the mutations conflict on the `stepTokens`
  * row and exactly one commits) or for anything else. The caller must be bound to a live lease, and
  * the token must name that lease's `(iss, sub, sid, gen, rep)`, this `op` and this `ctx` (a hash
- * of the call's own arguments). Returns the caller's lease; throws `stepRefused` otherwise.
+ * of the call's own arguments). `setup` also needs the Core sign-in to be at most 10 minutes old
+ * (`auth_time`). Returns the caller's lease; throws `stepRefused` otherwise.
  */
 export async function redeemStepToken(ctx: MutationCtx, token: string, op: StepOp, opCtx: string) {
   const caller = await liveCaller(ctx)
@@ -353,6 +362,9 @@ export async function redeemStepToken(ctx: MutationCtx, token: string, op: StepO
   if ('reason' in step) throw new ConvexError({ code: STEP_REFUSED, reason: step.reason })
   if (step.op !== op) throw new ConvexError({ code: STEP_REFUSED, reason: 'op' })
   if (step.ctx !== opCtx) throw new ConvexError({ code: STEP_REFUSED, reason: 'ctx' })
+  if (op === 'setup' && step.authTime < Math.floor(Date.now() / 1000) - SETUP_AUTH_MAX_S - SKEW_S) {
+    throw new ConvexError({ code: STEP_REFUSED, reason: 'auth_time' })
+  }
   const lease = caller.lease
   if (
     step.iss !== lease.issuer ||

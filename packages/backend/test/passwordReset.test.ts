@@ -5,21 +5,24 @@ import {
   generateRecoveryKey,
   keyId,
   newPasswordParams,
-  openSealedBox,
+  openLegacyProof,
   passwordKey,
   ready,
+  signingKeyPair,
+  signProof,
   toBase64Url,
   unwrapIdentityKey,
   wrapIdentityKey,
 } from '@trioditis/crypto'
 import { hashPassword, verifyPassword } from 'better-auth/crypto'
 import { api, components, internal } from '../convex/_generated/api'
+import { passwordFields, setupFields } from '../convex/lib/proofFields'
 import { setup, signIn, type T } from './setup'
 
 beforeAll(ready)
 
 /** Sam: a Better Auth user with a password credential, a member with a key set up and both backups. */
-async function sam(t: T, { withKey = true } = {}) {
+async function sam(t: T, { withKey = true, signingKey = true } = {}) {
   const userId = await t.run(async (ctx) => {
     const now = Date.now()
     const user = (await ctx.runMutation(components.betterAuth.adapter.create, {
@@ -56,13 +59,32 @@ async function sam(t: T, { withKey = true } = {}) {
     })
     const recoveryWrap = wrapIdentityKey(identity.privateKey, recovery.bytes, { userId, kid, kind: 'recovery' })
     const publicKey = toBase64Url(identity.publicKey)
-    const { sealed } = await as.mutation(api.keys.challenge, { publicKey })
-    await as.mutation(api.keys.setup, {
+    const signing = signingKeyPair(identity.privateKey)
+    const args = {
       publicKey,
+      signingPublicKey: toBase64Url(signing.publicKey),
       password: { ...password, params },
       recovery: recoveryWrap,
-      proof: toBase64Url(openSealedBox(fromBase64Url(sealed), identity)),
-    })
+    }
+    const { nonce } = await as.mutation(api.keys.challenge, { op: 'setup' })
+    const sid = await as.run(async (ctx) => (await ctx.auth.getUserIdentity())!.sessionId as string)
+    const signature = signProof(
+      signing,
+      { iss: 'local', userId, sid, op: 'setup', kv: 1 },
+      fromBase64Url(nonce),
+      setupFields(args),
+    )
+    await as.mutation(api.keys.setup, { ...args, proof: { nonce, signature } })
+    // A member from before signing keys: the same key and backups, no SK yet.
+    if (!signingKey) {
+      await t.run(async (ctx) => {
+        const member = (await ctx.db
+          .query('members')
+          .withIndex('by_userId', (q) => q.eq('userId', userId))
+          .unique())!
+        await ctx.db.patch(member._id, { signingPublicKey: undefined })
+      })
+    }
   }
   return { userId, as, identity, kid, recovery }
 }
@@ -93,12 +115,30 @@ async function resetWith(t: T, token: string, recoveryBytes: Uint8Array, newPass
     ...context,
     kind: 'password',
   })
-  const { sealed } = await t.mutation(api.account.resetChallenge, { token })
+  const signing = signingKeyPair(keyPair.privateKey)
+  const newWrap = { ...wrap, params }
+  const challenge = await t.mutation(api.account.resetChallenge, {
+    token,
+    signingPublicKey: toBase64Url(signing.publicKey),
+  })
+  if (challenge.kind === 'legacy') {
+    const legacy = openLegacyProof(fromBase64Url(challenge.sealed), keyPair, info.userId, signing)
+    return await t.action(api.account.resetPassword, {
+      token,
+      newAuthPassword: `auth:${newPassword}`,
+      newWrap,
+      legacy: { signingPublicKey: toBase64Url(signing.publicKey), ...legacy },
+    })
+  }
+  const proofContext = { iss: 'local', userId: info.userId, sid: challenge.sid, op: 'reset', kv: 1 }
   return await t.action(api.account.resetPassword, {
     token,
     newAuthPassword: `auth:${newPassword}`,
-    newWrap: { ...wrap, params },
-    proof: toBase64Url(openSealedBox(fromBase64Url(sealed), keyPair)),
+    newWrap,
+    proof: {
+      nonce: challenge.nonce,
+      signature: signProof(signing, proofContext, fromBase64Url(challenge.nonce), passwordFields(newWrap)),
+    },
   })
 }
 
@@ -152,15 +192,35 @@ describe('resetting a forgotten password', { timeout: 60_000 }, () => {
         token,
         newAuthPassword: 'auth:new password!!',
         newWrap: { ...forged, params },
-        proof: toBase64Url(new Uint8Array(32)),
+        proof: { nonce: toBase64Url(new Uint8Array(32)), signature: toBase64Url(new Uint8Array(64)) },
       }),
-    ).rejects.toThrow(/expired or was already used/)
+    ).rejects.toThrow(/proofRefused/)
     await expect(
       t.action(api.account.resetPassword, { token, newAuthPassword: 'auth:new password!!' }),
     ).rejects.toThrow(/recovery key/)
     expect(await credentialHash(t, s.userId)).toBe(before)
     // The link still works for the real recovery key.
     await resetWith(t, token, s.recovery.bytes, 'new password!!')
+  })
+
+  it('adds the signing key of an account from before signing keys, by the last legacy proof', async () => {
+    const t = setup()
+    const admin = await signIn(t, 'admin', 'admin')
+    const s = await sam(t, { signingKey: false })
+    const { token } = await admin.mutation(api.members.issuePasswordReset, { userId: s.userId })
+    // Without the signing key it's named, no legacy challenge.
+    await expect(t.mutation(api.account.resetChallenge, { token })).rejects.toThrow(/recovery key/)
+    await resetWith(t, token, s.recovery.bytes, 'new password!!')
+    const member = await t.run(async (ctx) =>
+      ctx.db
+        .query('members')
+        .withIndex('by_userId', (q) => q.eq('userId', s.userId))
+        .unique(),
+    )
+    expect(member?.signingPublicKey).toBe(toBase64Url(signingKeyPair(s.identity.privateKey).publicKey))
+    expect(await verifyPassword({ hash: await credentialHash(t, s.userId), password: 'auth:new password!!' })).toBe(
+      true,
+    )
   })
 
   it('resets an account that has no key yet with the link alone', async () => {

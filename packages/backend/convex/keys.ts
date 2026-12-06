@@ -2,13 +2,30 @@ import { ConvexError, v } from 'convex/values'
 import { components } from './_generated/api'
 import type { Doc } from './_generated/dataModel'
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server'
-import { requireSessionIfGiven } from './lib/session'
+import { currentSession, requireSessionIfGiven } from './lib/session'
 import { requireMember } from './lib/access'
 import { takeToken } from './rateLimits'
 import { audit } from './lib/audit'
 import { decode, decodedLength, encode, isPublicKey, keyIdOf } from './lib/envelope'
 import { sha256Hex } from './lib/hash'
 import { sealBox } from './lib/seal'
+import { identityMode, liveCaller, redeemStepToken } from './lib/coreIdentity'
+import { backupFields, passwordFields, removePasskeyFields, setupFields } from './lib/proofFields'
+import {
+  type ChallengeBinding,
+  type Fields,
+  identityVersion,
+  isDeviceKey,
+  isSigningKey,
+  issueNonce,
+  LEGACY_BYTES,
+  legacyPlaintext,
+  proofMessage,
+  refuseProof,
+  stepContext,
+  takeNonce,
+  verifyEd25519,
+} from './lib/proof'
 
 /**
  * The bridge key: clients seal outbound sends and login input to it. See
@@ -86,34 +103,102 @@ export async function backupsOf(ctx: QueryCtx, userId: string) {
     .take(50)
 }
 
-/** `none`: no identity key yet. `needsBackup`: a key, but not both a password and a recovery backup. `ready`: both. */
+/**
+ * `none`: no identity key yet. `needsBackup`: a key without every backup its mode needs. `ready`:
+ * a password and a recovery backup in local mode; in core mode (ADR 0016 §3) a recovery backup
+ * alone, since there is no Messages password: a page that keeps the identity in memory only is
+ * a supported, ready state.
+ */
 export function keyState(member: Doc<'members'>, backups: Doc<'keyBackups'>[]) {
   if (!member.identityPublicKey) return 'none' as const
   const current = backups.filter((row) => row.kid === member.identityKid)
   const has = (kind: string) => current.some((row) => row.kind === kind)
-  return has('password') && has('recovery') ? ('ready' as const) : ('needsBackup' as const)
+  const needed = identityMode() === 'core' ? ['recovery'] : ['password', 'recovery']
+  return needed.every(has) ? ('ready' as const) : ('needsBackup' as const)
+}
+
+// Proofs of possession (ADR 0016 §3; lib/proof.ts): an SK signature over a challenge from
+// `keys.challenge`, the operation and its own arguments. The identity's decrypting key never
+// runs on anything the server chose.
+
+export const proofArg = v.object({ nonce: v.string(), signature: v.string() })
+export type Proof = { nonce: string; signature: string }
+
+/** What an SK challenge can be for. */
+const SK_OPS: readonly string[] = ['setup', 'enroll', 'revoke', 'backup', 'password']
+
+/**
+ * The sign-in a proof is made in, and so what its challenge is bound to: in core mode the
+ * caller's live lease (its `sid`, version, generation and epoch), in local mode the Better
+ * Auth session. Either way the caller must be `member`.
+ */
+export async function proofSigner(
+  ctx: MutationCtx,
+  member: Doc<'members'>,
+  op: string,
+  kind: ChallengeBinding['kind'],
+  deviceId?: string,
+): Promise<{ iss: string; binding: ChallengeBinding }> {
+  const kv = identityVersion(member)
+  if (identityMode() === 'core') {
+    const caller = await liveCaller(ctx)
+    if (!caller.ok) return refuseProof(`caller: ${caller.reason}`)
+    const { lease } = caller
+    if (lease.userId !== member.userId) return refuseProof('not the caller')
+    return {
+      iss: lease.issuer,
+      binding: {
+        userId: member.userId,
+        kind,
+        op,
+        sid: lease.sid,
+        leaseVersion: lease.version,
+        gen: lease.gen,
+        rep: lease.rep,
+        kv,
+        ...(deviceId === undefined ? {} : { deviceId }),
+      },
+    }
+  }
+  const session = await currentSession(ctx)
+  if (!session || session.userId !== member.userId) return refuseProof('signed out')
+  return { iss: 'local', binding: { userId: member.userId, kind, op, sid: session.sessionId, kv } }
 }
 
 /**
- * Uses up a challenge the device opened, sealed to `publicKey`. Each works once, within five
- * minutes, and only for the key it was sealed to.
+ * Checks an SK proof for `op` over the operation's `fields` and uses up its challenge, in the
+ * mutation that does the operation (a refusal throws and rolls it all back). By the member's
+ * signing key, or at setup by the one being registered.
  */
-export async function consumeProof(ctx: MutationCtx, userId: string, proof: string, publicKey: string) {
-  const hash = await sha256Hex(proof)
-  const now = Date.now()
-  const rows = await ctx.db
-    .query('keyChallenges')
-    .withIndex('by_user', (q) => q.eq('userId', userId))
-    .take(20)
-  const match = rows.find((row) => row.hash === hash && row.publicKey === publicKey && row.expiresAt > now)
-  for (const row of rows) if (row === match || row.expiresAt <= now) await ctx.db.delete(row._id)
-  if (!match) throw new ConvexError('That proof of your key has expired or was already used. Try again.')
+export async function checkProof(
+  ctx: MutationCtx,
+  member: Doc<'members'>,
+  op: string,
+  proof: Proof,
+  fields: Fields,
+  signingPublicKey = member.signingPublicKey,
+) {
+  const { iss, binding } = await proofSigner(ctx, member, op, 'sk')
+  const nonce = await takeNonce(ctx, proof.nonce, binding)
+  if (!signingPublicKey) {
+    throw new ConvexError({
+      code: 'signingKeyMissing',
+      message: 'Unlock your key on this device once more to finish updating it, then try again.',
+    })
+  }
+  const message = proofMessage({ iss, userId: member.userId, sid: binding.sid, op, kv: binding.kv }, nonce, fields)
+  if (!verifyEd25519(proof.signature, message, signingPublicKey)) refuseProof('signature')
 }
 
 /** The proof for a change to the person's existing key. */
-async function consumeKeyProof(ctx: MutationCtx, member: Doc<'members'>, proof: string) {
+async function checkKeyProof(ctx: MutationCtx, member: Doc<'members'>, op: string, proof: Proof, fields: Fields) {
   if (!member.identityPublicKey) throw new ConvexError('Set up this account’s key first.')
-  await consumeProof(ctx, member.userId, proof, member.identityPublicKey)
+  await checkProof(ctx, member, op, proof, fields)
+}
+
+/** Refuses what core mode doesn't offer yet: it has no Messages password, and its passkeys are Core's. */
+function localOnly() {
+  if (identityMode() === 'core') throw new ConvexError({ code: 'notInCoreMode', message: 'Not available here.' })
 }
 
 /**
@@ -150,6 +235,8 @@ export const identity = query({
     state: v.union(v.literal('none'), v.literal('needsBackup'), v.literal('ready')),
     publicKey: v.union(v.null(), v.string()),
     kid: v.union(v.null(), v.string()),
+    signingPublicKey: v.union(v.null(), v.string()),
+    kv: v.number(),
     backups: v.array(backupRow),
   }),
   handler: async (ctx) => {
@@ -159,106 +246,194 @@ export const identity = query({
       state: keyState(member, rows),
       publicKey: member.identityPublicKey ?? null,
       kid: member.identityKid ?? null,
+      signingPublicKey: member.signingPublicKey ?? null,
+      kv: identityVersion(member),
       backups: rows.map(({ userId: _userId, _creationTime: _created, ...row }) => row),
     }
   },
 })
 
 /**
- * A challenge sealed to the person's identity public key (libsodium `crypto_box_seal`). The
- * device opens it with `openSealedBox` and passes the result, base64url, as `proof` to set up
- * the key or change a backup. It expires in five minutes and works once.
- *
- * Before the account has a key, the first device names the key it is setting up
- * (`publicKey`), and the challenge is sealed to that: `keys.setup` then takes the proof only
- * for that key, so the key it stores is one the device can open boxes with.
+ * A challenge for an SK proof (lib/proof.ts): 32 random bytes for `op`, valid two minutes,
+ * used once, bound to this sign-in (in core mode the exact lease version, generation and
+ * epoch) and the identity version. The device signs it with the identity's signing key, with
+ * the operation's own arguments (packages/crypto `signProof`), and the operation takes it back.
  */
 export const challenge = mutation({
-  args: { publicKey: v.optional(v.string()), sessionId: v.optional(v.string()) },
-  returns: v.object({ sealed: v.string(), expiresAt: v.number() }),
+  args: { op: v.string(), sessionId: v.optional(v.string()) },
+  returns: v.object({ nonce: v.string(), expiresAt: v.number() }),
   handler: async (ctx, args) => {
     await requireSessionIfGiven(ctx, args.sessionId)
     const member = await requireMember(ctx)
-    const publicKey = member.identityPublicKey ?? args.publicKey
-    if (!publicKey) throw new ConvexError('Set up this account’s key first.')
-    if (args.publicKey !== undefined && args.publicKey !== publicKey) {
-      throw new ConvexError('This account already has an identity key. Unlock it with your password or recovery key.')
-    }
-    if (!isPublicKey(publicKey)) throw new ConvexError('That isn’t a valid public key.')
-    return await issueChallenge(ctx, member.userId, publicKey)
+    if (!SK_OPS.includes(args.op)) return refuseProof('op')
+    const { binding } = await proofSigner(ctx, member, args.op, 'sk')
+    return await issueNonce(ctx, binding)
   },
 })
 
-/** A new challenge for `userId`, sealed to `publicKey`, for `consumeProof` to take back. */
-export async function issueChallenge(ctx: MutationCtx, userId: string, publicKey: string) {
-  const secret = crypto.getRandomValues(new Uint8Array(32))
-  const expiresAt = Date.now() + CHALLENGE_TTL_MS
-  const old = await ctx.db
-    .query('keyChallenges')
-    .withIndex('by_user', (q) => q.eq('userId', userId))
-    .take(20)
-  // A handful outstanding at most; the oldest go.
-  for (const row of old.slice(0, Math.max(0, old.length - 4))) await ctx.db.delete(row._id)
-  await ctx.db.insert('keyChallenges', {
-    userId,
-    hash: await sha256Hex(encode(secret)),
-    publicKey,
-    expiresAt,
-  })
-  return { sealed: encode(sealBox(secret, decode(publicKey))), expiresAt }
+export const deviceArg = v.object({ deviceId: v.string(), sigPublicKey: v.string(), label: v.string() })
+const DEVICE_ID = /^[A-Za-z0-9_-]{22}$/
+/** Active devices a person may have (ADR 0016 §3). */
+export const MAX_DEVICES = 20
+
+/** A device's label as shown in the person's list: printable, short. */
+function checkDevice(device: { deviceId: string; sigPublicKey: string; label: string }) {
+  if (!DEVICE_ID.test(device.deviceId) || decodedLength(device.deviceId) !== 16) refuseProof('deviceId')
+  if (!isDeviceKey(device.sigPublicKey)) refuseProof('sigPublicKey')
+  if (device.label.length === 0 || device.label.length > 64 || /[\u0000-\u001f\u007f]/.test(device.label)) {
+    refuseProof('label')
+  }
 }
 
 /**
- * Sets up the identity key with its password and recovery-key backups, with `proof` from
- * `keys.challenge` for this key: on the first device (no key yet) from
- * `keys.challenge({ publicKey })`, and for an account that already has this key but is missing
- * a backup, from `keys.challenge({})`, which adds the missing ones. Repeating it once both
- * exist does nothing; a different key is refused.
+ * Enrolls a device for `member` (ADR 0016 §3): a fresh 32-byte share, released later only to
+ * the device's own `K_sig` signature. A retry with the same device and key gets the same share;
+ * a device id that exists otherwise is refused. At most MAX_DEVICES active devices.
+ */
+export async function enrollDevice(
+  ctx: MutationCtx,
+  member: Doc<'members'>,
+  device: { deviceId: string; sigPublicKey: string; label: string },
+) {
+  checkDevice(device)
+  const existing = await ctx.db
+    .query('devices')
+    .withIndex('by_deviceId', (q) => q.eq('deviceId', device.deviceId))
+    .unique()
+  if (existing) {
+    if (
+      existing.userId === member.userId &&
+      existing.sigPublicKey === device.sigPublicKey &&
+      existing.share &&
+      !existing.revokedAt &&
+      existing.kv === identityVersion(member)
+    ) {
+      return existing.share
+    }
+    return refuseProof('device exists')
+  }
+  const active = (
+    await ctx.db
+      .query('devices')
+      .withIndex('by_user', (q) => q.eq('userId', member.userId))
+      .collect()
+  ).filter((row) => !row.revokedAt)
+  if (active.length >= MAX_DEVICES) {
+    throw new ConvexError({ code: 'tooManyDevices', message: `Remove a device first: at most ${MAX_DEVICES}.` })
+  }
+  const share = encode(crypto.getRandomValues(new Uint8Array(32)))
+  await ctx.db.insert('devices', {
+    userId: member.userId,
+    deviceId: device.deviceId,
+    label: device.label,
+    platform: 'web',
+    sigPublicKey: device.sigPublicKey,
+    share,
+    kv: identityVersion(member),
+    createdAt: Date.now(),
+  })
+  await audit(ctx, { kind: 'user', id: member.userId }, 'device.enroll', device.deviceId)
+  return share
+}
+
+/**
+ * Sets up the identity: its public key, its signing key's public half (SK), and its backups, with
+ * an SK proof (`keys.challenge({ op: 'setup' })`, signed over `setupFields`) by the signing key
+ * being registered. Repeating it with the same key stores only what's missing; a different key
+ * is refused (code `identityExists` in core mode).
+ *
+ * Local mode (Messages' own accounts): a password and a recovery backup, as before.
+ *
+ * Core mode (ADR 0016 §3): the recovery backup alone, no password; a `setup` step token for
+ * exactly these arguments, from a Core sign-in in the last 10 minutes; and optionally this
+ * device (`device`, "Trust this device"), enrolled in the same transaction, whose share it
+ * returns. The recovery backup is committed whether or not a device comes with it.
  *
  * The server can't open the wraps, so it can't check they hold this key; the client checks
- * that before calling (packages/crypto `makeKeySetup` does).
+ * that before calling (packages/crypto `makeKeySetup`, `makeCoreKeySetup`).
  *
- * It answers which of the two backups this call stored (`stored`), decided in the same
- * transaction that writes them. Two devices finishing setup at once both succeed, but only the
- * first stores its recovery key; the other learns from `stored` that the recovery key it showed
- * isn't the one kept, without a second read that a change in between could fool.
+ * It answers which backups this call stored (`stored`), decided in the same transaction that
+ * writes them. Two devices finishing setup at once: the first stores its key, and the other,
+ * with a different key, is refused; with the same key, it learns from `stored` that nothing was
+ * stored, without a second read that a change in between could fool.
  */
 export const setup = mutation({
   args: {
     publicKey: v.string(),
-    password: v.object({ nonce: v.string(), ct: v.string(), params: passwordParams }),
+    signingPublicKey: v.string(),
+    password: v.optional(v.object({ nonce: v.string(), ct: v.string(), params: passwordParams })),
     recovery: wrapped,
-    proof: v.string(),
+    proof: proofArg,
     sessionId: v.optional(v.string()),
+    stepToken: v.optional(v.string()),
+    device: v.optional(deviceArg),
   },
-  returns: v.object({ kid: v.string(), stored: v.array(v.union(v.literal('password'), v.literal('recovery'))) }),
+  returns: v.object({
+    kid: v.string(),
+    kv: v.number(),
+    stored: v.array(v.union(v.literal('password'), v.literal('recovery'))),
+    share: v.union(v.null(), v.string()),
+  }),
   handler: async (ctx, args) => {
+    const core = identityMode() === 'core'
     await requireSessionIfGiven(ctx, args.sessionId)
+    const fields = setupFields(args)
+    if (core) {
+      if (args.password) throw new ConvexError({ code: 'invalid', message: 'No password backup here.' })
+      if (!args.stepToken) return refuseProof('step token')
+      await redeemStepToken(ctx, args.stepToken, 'setup', stepContext('setup', fields))
+    } else if (!args.password || args.device || args.stepToken) {
+      throw new ConvexError('A password backup is required.')
+    }
     const member = await requireMember(ctx)
     if (!isPublicKey(args.publicKey)) throw new ConvexError('That isn’t a valid public key.')
-    if (member.identityPublicKey && member.identityPublicKey !== args.publicKey) {
-      throw new ConvexError('This account already has an identity key. Unlock it with your password or recovery key.')
+    if (!isSigningKey(args.signingPublicKey)) throw new ConvexError('That isn’t a valid signing key.')
+    if (
+      (member.identityPublicKey && member.identityPublicKey !== args.publicKey) ||
+      (member.signingPublicKey && member.signingPublicKey !== args.signingPublicKey)
+    ) {
+      const message = 'This account already has an identity key. Unlock it with your password or recovery key.'
+      throw new ConvexError(core ? { code: 'identityExists', message } : message)
     }
-    checkWrapped(args.password)
-    checkParams(args.password.params)
+    // A key from before signing keys gets its SK only by the last legacy proof, which proves the
+    // identity key itself (`keys.legacyChallenge`), never by naming one here.
+    if (member.identityPublicKey && !member.signingPublicKey) {
+      throw new ConvexError({
+        code: 'signingKeyMissing',
+        message: 'Unlock your key on this device once more to finish updating it, then try again.',
+      })
+    }
+    if (args.password) {
+      checkWrapped(args.password)
+      checkParams(args.password.params)
+    }
     checkWrapped(args.recovery)
+    await checkProof(ctx, member, 'setup', args.proof, fields, args.signingPublicKey)
     const kid = keyIdOf(args.publicKey)
+    const kv = identityVersion(member)
     const backups = await backupsOf(ctx, member.userId)
     const existing = backups.filter((row) => row.kid === kid)
-    const missing = (['password', 'recovery'] as const).filter((kind) => !existing.some((row) => row.kind === kind))
-    if (missing.length === 0) return { kid, stored: [] }
-    await consumeProof(ctx, member.userId, args.proof, args.publicKey)
-    if (!member.identityPublicKey) {
-      await ctx.db.patch(member._id, { identityPublicKey: args.publicKey, identityKid: kid })
+    const kinds = core ? (['recovery'] as const) : (['password', 'recovery'] as const)
+    const missing = kinds.filter((kind) => !existing.some((row) => row.kind === kind))
+    if (!member.identityPublicKey || !member.signingPublicKey) {
+      await ctx.db.patch(member._id, {
+        identityPublicKey: args.publicKey,
+        identityKid: kid,
+        signingPublicKey: args.signingPublicKey,
+        identityVersion: kv,
+      })
     }
-    const revision = await nextRevision(ctx, member, backups)
-    const now = Date.now()
-    for (const kind of missing) {
-      const wrap = kind === 'password' ? args.password : args.recovery
-      await ctx.db.insert('keyBackups', { userId: member.userId, kid, kind, ...wrap, revision, createdAt: now })
+    if (missing.length > 0) {
+      const revision = await nextRevision(ctx, member, backups)
+      const now = Date.now()
+      for (const kind of missing) {
+        const wrap = kind === 'password' ? args.password! : args.recovery
+        await ctx.db.insert('keyBackups', { userId: member.userId, kid, kind, ...wrap, revision, createdAt: now })
+      }
+      await audit(ctx, { kind: 'user', id: member.userId }, 'identity.setup', kid)
     }
-    await audit(ctx, { kind: 'user', id: member.userId }, 'identity.setup', kid)
-    return { kid, stored: missing }
+    const share = args.device ? await enrollDevice(ctx, { ...member, identityVersion: kv }, args.device) : null
+    return { kid, kv, stored: [...missing], share }
   },
 })
 
@@ -318,12 +493,13 @@ export const putBackup = mutation({
     ct: v.string(),
     credentialId: v.optional(v.string()),
     prfSalt: v.optional(v.string()),
-    proof: v.string(),
+    proof: proofArg,
     expectedRevision: v.number(),
     sessionId: v.optional(v.string()),
   },
   returns: v.object({ revision: v.number() }),
   handler: async (ctx, args) => {
+    localOnly()
     await requireSessionIfGiven(ctx, args.sessionId)
     const member = await requireMember(ctx)
     checkWrapped(args)
@@ -345,7 +521,7 @@ export const putBackup = mutation({
       throw new ConvexError('That passkey isn’t on your account any more. Add it again, then try again.')
     }
     const replacing = await checkReplacement(ctx, member, args)
-    await consumeKeyProof(ctx, member, args.proof)
+    await checkKeyProof(ctx, member, 'backup', args.proof, backupFields(args))
     const revision = await replaceBackup(ctx, member, replacing, {
       kind: args.kind,
       nonce: args.nonce,
@@ -383,12 +559,13 @@ async function removeBackupsOf(ctx: MutationCtx, member: Doc<'members'>, credent
  * removed. A backup made again for the same credential gets a new revision, never its old one.
  */
 export const removePasskeyBackup = mutation({
-  args: { credentialId: v.string(), proof: v.string(), sessionId: v.optional(v.string()) },
+  args: { credentialId: v.string(), proof: proofArg, sessionId: v.optional(v.string()) },
   returns: v.null(),
   handler: async (ctx, { credentialId, proof, sessionId }) => {
+    localOnly()
     await requireSessionIfGiven(ctx, sessionId)
     const member = await requireMember(ctx)
-    await consumeKeyProof(ctx, member, proof)
+    await checkKeyProof(ctx, member, 'backup', proof, removePasskeyFields('removePasskeyBackup', credentialId))
     await removeBackupsOf(ctx, member, credentialId)
     return null
   },
@@ -432,12 +609,13 @@ export const passkeys = query({
  * `proof`, like any backup change. A credential that's no longer registered just loses its backups.
  */
 export const removePasskey = mutation({
-  args: { credentialId: v.string(), proof: v.string(), sessionId: v.optional(v.string()) },
+  args: { credentialId: v.string(), proof: proofArg, sessionId: v.optional(v.string()) },
   returns: v.null(),
   handler: async (ctx, { credentialId, proof, sessionId }) => {
+    localOnly()
     await requireSessionIfGiven(ctx, sessionId)
     const member = await requireMember(ctx)
-    await consumeKeyProof(ctx, member, proof)
+    await checkKeyProof(ctx, member, 'backup', proof, removePasskeyFields('removePasskey', credentialId))
     await removeBackupsOf(ctx, member, credentialId)
     const passkey = await passkeyOf(ctx, member.userId, credentialId)
     if (passkey) {
@@ -469,9 +647,10 @@ const passwordWrap = {
  * passwords; the revision is checked again when the change commits.
  */
 export const checkPasswordChange = internalMutation({
-  args: { userId: v.string(), proof: v.string(), ...passwordWrap },
+  args: { userId: v.string(), proof: proofArg, ...passwordWrap },
   returns: v.null(),
   handler: async (ctx, args) => {
+    localOnly()
     await requireSessionIfGiven(ctx, args.sessionId, args.userId)
     const member = await memberById(ctx, args.userId)
     checkWrapped(args)
@@ -480,7 +659,7 @@ export const checkPasswordChange = internalMutation({
       expectedRevision: args.expectedRevision,
       params: args.params,
     })
-    await consumeKeyProof(ctx, member, args.proof)
+    await checkKeyProof(ctx, member, 'password', args.proof, passwordFields(args))
     // The action checks the current password next, and a session that holds the key could
     // otherwise test guesses as fast as it can get proofs. Counted per account, like sign-in,
     // and here, so a session that has ended (checked above) spends nothing.
@@ -520,6 +699,7 @@ export const commitPasswordChange = internalMutation({
   args: { userId: v.string(), previousHash: v.string(), newHash: v.string(), ...passwordWrap },
   returns: v.object({ revision: v.number() }),
   handler: async (ctx, args) => {
+    localOnly()
     await requireSessionIfGiven(ctx, args.sessionId, args.userId)
     const member = await memberById(ctx, args.userId)
     checkWrapped(args)
@@ -558,4 +738,112 @@ export async function memberById(ctx: QueryCtx, userId: string) {
     .unique()
   if (!member) throw new ConvexError('Your account isn’t a member of this server.')
   return member
+}
+
+// The last legacy proof (ADR 0016 §3): a member set up before signing keys adds SK at their next
+// unlock. The server seals a plaintext of an exact form (lib/proof.ts' `legacyPlaintext`: a
+// label, the person, the hash of the signing key being added, a nonce) to the identity key; the
+// device opens it, returns it only if it has exactly that form (packages/crypto
+// `openLegacyProof`; no content key does), and signs it with the new signing key. Local mode
+// only: every Core member has SK from setup.
+
+const LEGACY_TTL_MS = 2 * 60 * 1000
+
+/** The sealed legacy challenge for adding `signingPublicKey`. */
+export const legacyChallenge = mutation({
+  args: { signingPublicKey: v.string(), sessionId: v.optional(v.string()) },
+  returns: v.object({ sealed: v.string(), expiresAt: v.number() }),
+  handler: async (ctx, args) => {
+    localOnly()
+    await requireSessionIfGiven(ctx, args.sessionId)
+    return await issueLegacyChallenge(ctx, await requireMember(ctx), args.signingPublicKey)
+  },
+})
+
+/**
+ * Adds the signing key with the opened legacy challenge (`plaintext`) and its SK `signature`, in
+ * one transaction that also uses the challenge up. The plaintext must be exactly the one sealed
+ * for this person, this identity key and this signing key; a key that's already there is a
+ * no-op. Announced like an enrollment (the audit row; the person's devices list in later slices).
+ */
+export const addSigningKey = mutation({
+  args: {
+    signingPublicKey: v.string(),
+    plaintext: v.string(),
+    signature: v.string(),
+    sessionId: v.optional(v.string()),
+  },
+  returns: v.null(),
+  handler: async (ctx, { sessionId, ...legacy }) => {
+    localOnly()
+    await requireSessionIfGiven(ctx, sessionId)
+    const member = await requireMember(ctx)
+    if (member.signingPublicKey === legacy.signingPublicKey) return null
+    await commitLegacyProof(ctx, member, legacy)
+    return null
+  },
+})
+
+export const legacyArg = v.object({ signingPublicKey: v.string(), plaintext: v.string(), signature: v.string() })
+
+/**
+ * Checks a legacy proof and commits its signing key, using its challenge up, in the caller's
+ * transaction: the plaintext must be exactly the one sealed for this person, this identity key
+ * and this signing key, unexpired, and signed by that signing key.
+ */
+export async function commitLegacyProof(
+  ctx: MutationCtx,
+  member: Doc<'members'>,
+  legacy: { signingPublicKey: string; plaintext: string; signature: string },
+) {
+  if (member.signingPublicKey) throw new ConvexError({ code: 'signingKeyExists', message: 'Nothing to update.' })
+  if (!member.identityPublicKey || decodedLength(legacy.plaintext) !== LEGACY_BYTES) return refuseProof('legacy proof')
+  if (!isSigningKey(legacy.signingPublicKey)) return refuseProof('legacy proof')
+  const plaintext = decode(legacy.plaintext)
+  const expected = legacyPlaintext(member.userId, legacy.signingPublicKey, plaintext.subarray(89))
+  if (encode(expected) !== legacy.plaintext) return refuseProof('legacy proof')
+  const hash = await sha256Hex(legacy.plaintext)
+  const rows = await ctx.db
+    .query('keyChallenges')
+    .withIndex('by_user', (q) => q.eq('userId', member.userId))
+    .take(20)
+  const now = Date.now()
+  const match = rows.find(
+    (row) =>
+      row.hash === hash &&
+      row.publicKey === member.identityPublicKey &&
+      row.signingPublicKey === legacy.signingPublicKey &&
+      row.expiresAt > now,
+  )
+  if (!match) return refuseProof('legacy challenge used or expired')
+  if (!verifyEd25519(legacy.signature, plaintext, legacy.signingPublicKey)) return refuseProof('signature')
+  for (const row of rows) if (row === match || row.expiresAt <= now) await ctx.db.delete(row._id)
+  await ctx.db.patch(member._id, {
+    signingPublicKey: legacy.signingPublicKey,
+    identityVersion: identityVersion(member),
+  })
+  await audit(ctx, { kind: 'user', id: member.userId }, 'identity.signingKey', member.identityKid)
+}
+
+/** Seals a legacy challenge for `member` adding `signingPublicKey`, and records it. */
+export async function issueLegacyChallenge(ctx: MutationCtx, member: Doc<'members'>, signingPublicKey: string) {
+  if (!member.identityPublicKey) throw new ConvexError('Set up this account’s key first.')
+  if (member.signingPublicKey) throw new ConvexError({ code: 'signingKeyExists', message: 'Nothing to update.' })
+  if (!isSigningKey(signingPublicKey)) throw new ConvexError('That isn’t a valid signing key.')
+  const nonce = crypto.getRandomValues(new Uint8Array(32))
+  const plaintext = legacyPlaintext(member.userId, signingPublicKey, nonce)
+  const old = await ctx.db
+    .query('keyChallenges')
+    .withIndex('by_user', (q) => q.eq('userId', member.userId))
+    .take(20)
+  for (const row of old.slice(0, Math.max(0, old.length - 4))) await ctx.db.delete(row._id)
+  const expiresAt = Date.now() + LEGACY_TTL_MS
+  await ctx.db.insert('keyChallenges', {
+    userId: member.userId,
+    hash: await sha256Hex(encode(plaintext)),
+    publicKey: member.identityPublicKey,
+    signingPublicKey,
+    expiresAt,
+  })
+  return { sealed: encode(sealBox(plaintext, decode(member.identityPublicKey))), expiresAt }
 }

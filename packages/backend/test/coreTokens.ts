@@ -102,7 +102,7 @@ export async function mint(keys: Keys, opts: Mint = {}) {
     exp: now + (kind === 'step' ? 60 : 120),
     jti,
     ...(kind === 'step'
-      ? { op: 'unlock', ctx: newCtx() }
+      ? { op: 'unlock', ctx: newCtx(), auth_time: now - 30 }
       : { role: 'member', auth_time: now - 30, cred: [], tid: jti }),
     ...opts.claims,
   }

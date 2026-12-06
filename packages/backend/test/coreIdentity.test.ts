@@ -160,7 +160,7 @@ const actionArgs = {
   currentAuthPassword: 'x',
   newAuthPassword: 'y',
   newWrap: { nonce: 'n', ct: 'c', params: { alg: 'argon2id13' as const, salt: 's', opslimit: 1, memlimit: 1 } },
-  proof: 'p',
+  proof: { nonce: 'p', signature: 's' },
   expectedRevision: 0,
 }
 const signedOut = /signed out/

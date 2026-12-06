@@ -6,9 +6,10 @@ import {
   generateRecoveryKey,
   keyId,
   newPasswordParams,
-  openSealedBox,
   passwordKey,
   ready,
+  signingKeyPair,
+  signProof,
   toBase64Url,
   unwrapIdentityKey,
   wrapIdentityKey,
@@ -17,7 +18,9 @@ import {
 import { hashPassword, verifyPassword } from 'better-auth/crypto'
 import { api, components, internal } from '../convex/_generated/api'
 import { MAX_PASSKEY_BACKUPS, MIN_MEMLIMIT, MIN_OPSLIMIT } from '../convex/keys'
-import { sealed, setup, signIn, type T, installNetworks } from './setup'
+import { backupFields, passwordFields, removePasskeyFields, setupFields, type Fields } from '../convex/lib/proofFields'
+import { getFunctionName } from 'convex/server'
+import { sealed, setup, signIn as signInPlain, type T, installNetworks } from './setup'
 
 beforeAll(ready)
 
@@ -36,24 +39,100 @@ function firstDevice(userId: string, password: string, identity = generateKeyPai
     identity,
     kid,
     recovery,
-    args: { publicKey: toBase64Url(identity.publicKey), password: { ...passwordWrap, params }, recovery: recoveryWrap },
+    args: {
+      publicKey: toBase64Url(identity.publicKey),
+      signingPublicKey: toBase64Url(signingKeyPair(identity.privateKey).publicKey),
+      password: { ...passwordWrap, params },
+      recovery: recoveryWrap,
+    },
   }
 }
 
-type As = Awaited<ReturnType<typeof signIn>>
+type As = Awaited<ReturnType<typeof signInPlain>>
+
+const PROVE = Symbol('prove')
 
 /**
- * Asks for a challenge and opens it with the identity key, as a device holding it does. With
- * `first`, the challenge names the key, as on a first device before the account has one.
+ * A proof to be made when the call it goes with is sent: a challenge for that call's operation,
+ * signed over that call's own arguments (see `proving`). For a proof made once and reused, use
+ * `proofFor`.
  */
-async function proofFrom(as: As, identity: KeyPair, first = false) {
-  const { sealed } = await as.mutation(api.keys.challenge, first ? { publicKey: toBase64Url(identity.publicKey) } : {})
-  return toBase64Url(openSealedBox(fromBase64Url(sealed), identity))
+// oxlint-disable-next-line no-explicit-any
+function proofFrom(_as: As, identity: KeyPair): any {
+  return { [PROVE]: identity }
 }
 
-/** The first device's whole setup: a challenge for its new key, and `keys.setup` with the proof. */
+/** The operation and arguments a proof for the function `name` covers. */
+// oxlint-disable-next-line no-explicit-any
+function proofOf(name: string, args: any): [string, Fields] {
+  switch (name) {
+    case 'keys:setup':
+      return ['setup', setupFields(args)]
+    case 'keys:putBackup':
+      return ['backup', backupFields(args)]
+    case 'keys:removePasskeyBackup':
+      return ['backup', removePasskeyFields('removePasskeyBackup', args.credentialId)]
+    case 'keys:removePasskey':
+      return ['backup', removePasskeyFields('removePasskey', args.credentialId)]
+    case 'account:changePassword':
+      return ['password', passwordFields({ ...args.newWrap, expectedRevision: args.expectedRevision })]
+    case 'keys:checkPasswordChange':
+      return ['password', passwordFields(args)]
+    default:
+      throw new Error(`no proof for ${name}`)
+  }
+}
+
+/** The caller, making each `proofFrom` proof as its call is sent. */
+function proving(as: As): As {
+  // oxlint-disable-next-line no-explicit-any
+  const withProof = async (ref: any, args: any) => {
+    const identity = args?.proof?.[PROVE] as KeyPair | undefined
+    if (!identity) return args
+    const [op, fields] = proofOf(getFunctionName(ref), args)
+    return { ...args, proof: await proofFor(as, identity, op, fields) }
+  }
+  return new Proxy(as, {
+    get(target, prop, receiver) {
+      if (prop === 'mutation' || prop === 'action') {
+        // oxlint-disable-next-line no-explicit-any
+        return async (ref: any, args: any) => (target as any)[prop](ref, await withProof(ref, args))
+      }
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+}
+
+async function signIn(...args: Parameters<typeof signInPlain>) {
+  return proving(await signInPlain(...args))
+}
+
+/** The caller's person and Better Auth session, which a local-mode proof names. */
+async function whoIs(as: As) {
+  return await as.run(async (ctx) => {
+    const identity = (await ctx.auth.getUserIdentity())!
+    return { userId: identity.subject, sid: identity.sessionId as string }
+  })
+}
+
+/**
+ * Asks for a challenge for `op` and signs it with the identity's signing key over the
+ * operation's `fields`, as a device holding the key does (packages/crypto `signProof`).
+ */
+async function proofFor(as: As, identity: KeyPair, op: string, fields: Fields) {
+  const { nonce } = await as.mutation(api.keys.challenge, { op })
+  const { userId, sid } = await whoIs(as)
+  const signing = signingKeyPair(identity.privateKey)
+  return {
+    nonce,
+    signature: signProof(signing, { iss: 'local', userId, sid, op, kv: 1 }, fromBase64Url(nonce), fields),
+  }
+}
+
+/** The first device's whole setup: a setup challenge signed over its arguments, and `keys.setup`. */
 async function setUp(as: As, device: ReturnType<typeof firstDevice>) {
-  return await as.mutation(api.keys.setup, { ...device.args, proof: await proofFrom(as, device.identity, true) })
+  const proof = await proofFor(as, device.identity, 'setup', setupFields(device.args))
+  return await as.mutation(api.keys.setup, { ...device.args, proof })
 }
 
 /** A WebAuthn credential ID, as base64url. */
@@ -115,11 +194,12 @@ describe('identity key setup', () => {
     const sam = await fresh(t)
     expect((await sam.query(api.keys.identity, {})).state).toBe('none')
     const device = firstDevice('sam', 'correct horse battery')
-    expect(await setUp(sam, device)).toEqual({ kid: device.kid, stored: ['password', 'recovery'] })
-    expect(await setUp(sam, device)).toEqual({ kid: device.kid, stored: [] })
+    expect(await setUp(sam, device)).toEqual({ kid: device.kid, kv: 1, stored: ['password', 'recovery'], share: null })
+    expect(await setUp(sam, device)).toEqual({ kid: device.kid, kv: 1, stored: [], share: null })
 
-    const { state, publicKey, kid, backups } = await sam.query(api.keys.identity, {})
+    const { state, publicKey, kid, backups, signingPublicKey } = await sam.query(api.keys.identity, {})
     expect(state).toBe('ready')
+    expect(signingPublicKey).toBe(device.args.signingPublicKey)
     expect(backups.map((b) => [b.kind, b.revision]).sort((x, y) => String(x[0]).localeCompare(String(y[0])))).toEqual([
       ['password', 1],
       ['recovery', 1],
@@ -145,33 +225,52 @@ describe('identity key setup', () => {
     const sam = await fresh(t)
     const device = firstDevice('sam', 'one password here')
     const { args } = device
-    const proof = await proofFrom(sam, device.identity, true)
-    await expect(
-      sam.mutation(api.keys.setup, { ...args, proof, recovery: { nonce: 'x', ct: 'plain private key' } }),
-    ).rejects.toThrow(/wrapped key/)
+    const malformed = { ...args, recovery: { nonce: 'x', ct: 'plain private key' } }
+    const proofOf = (a: typeof args) => proofFor(sam, device.identity, 'setup', setupFields(a))
+    await expect(sam.mutation(api.keys.setup, { ...malformed, proof: await proofOf(malformed) })).rejects.toThrow(
+      /wrapped key/,
+    )
     const weak = { ...args, password: { ...args.password, params: { ...args.password.params, opslimit: 2 } } }
-    await expect(sam.mutation(api.keys.setup, { ...weak, proof })).rejects.toThrow(/settings/)
-    await sam.mutation(api.keys.setup, { ...args, proof })
+    await expect(sam.mutation(api.keys.setup, { ...weak, proof: await proofOf(weak) })).rejects.toThrow(/settings/)
+    await setUp(sam, device)
     const other = firstDevice('sam', 'another password')
-    await expect(sam.mutation(api.keys.setup, { ...other.args, proof })).rejects.toThrow(/already has/)
-    await expect(sam.mutation(api.keys.challenge, { publicKey: other.args.publicKey })).rejects.toThrow(/already has/)
+    await expect(setUp(sam, other)).rejects.toThrow(/already has/)
   })
 
-  it('takes a first key only with proof that the device holds it', async () => {
+  it('takes a first key only with a signature by the signing key it registers, over these arguments', async () => {
     const t = setup()
     const sam = await fresh(t)
     const device = firstDevice('sam', 'correct horse battery')
-    // No proof, a proof for another key, and a made-up proof are all refused, and leave no key.
-    await expect(
-      sam.mutation(api.keys.setup, { ...device.args, proof: toBase64Url(new Uint8Array(32)) }),
-    ).rejects.toThrow(/expired/)
-    const other = generateKeyPair()
-    const otherProof = await proofFrom(sam, other, true)
-    await expect(sam.mutation(api.keys.setup, { ...device.args, proof: otherProof })).rejects.toThrow(/expired/)
-    expect((await sam.query(api.keys.identity, {})).state).toBe('none')
-    await expect(sam.mutation(api.keys.challenge, {})).rejects.toThrow(/Set up/)
-    await setUp(sam, device)
+    const fields = setupFields(device.args)
+    // A made-up challenge, a signature by another key, over other arguments or for another
+    // operation are all refused, and leave no key.
+    const refused = async (proof: { nonce: string; signature: string }, why: RegExp) => {
+      await expect(sam.mutation(api.keys.setup, { ...device.args, proof })).rejects.toThrow(why)
+      expect((await sam.query(api.keys.identity, {})).state).toBe('none')
+    }
+    const good = await proofFor(sam, device.identity, 'setup', fields)
+    await refused({ ...good, nonce: toBase64Url(new Uint8Array(32)) }, /proofRefused/)
+    await refused(await proofFor(sam, generateKeyPair(), 'setup', fields), /signature/)
+    await refused(await proofFor(sam, device.identity, 'setup', [...fields, 'x']), /signature/)
+    await refused(await proofFor(sam, device.identity, 'backup', fields), /another op/)
+    await expect(sam.mutation(api.keys.challenge, { op: 'decrypt' })).rejects.toThrow(/proofRefused/)
+    // The refusals rolled back: the first challenge is still unused.
+    expect(await sam.mutation(api.keys.setup, { ...device.args, proof: good })).toMatchObject({
+      stored: ['password', 'recovery'],
+    })
+    // And it was used up then.
+    await expect(sam.mutation(api.keys.setup, { ...device.args, proof: good })).rejects.toThrow(/used or unknown/)
     expect((await sam.query(api.keys.identity, {})).state).toBe('ready')
+  })
+
+  it('binds a challenge to the session it was issued to', async () => {
+    const t = setup()
+    const sam = await fresh(t)
+    const device = firstDevice('sam', 'correct horse battery')
+    const proof = await proofFor(sam, device.identity, 'setup', setupFields(device.args))
+    const other = t.withIdentity({ subject: 'sam', sessionId: 'another-session' })
+    await expect(other.mutation(api.keys.setup, { ...device.args, proof })).rejects.toThrow()
+    expect((await sam.query(api.keys.identity, {})).state).toBe('none')
   })
 
   it('refuses public keys nothing can be sealed to', async () => {
@@ -190,8 +289,8 @@ describe('identity key setup', () => {
       toBase64Url(highBit),
       toBase64Url(prime),
     ]) {
-      await expect(sam.mutation(api.keys.challenge, { publicKey })).rejects.toThrow(/valid public key/)
-      await expect(sam.mutation(api.keys.setup, { ...device.args, publicKey, proof: 'x' })).rejects.toThrow(
+      const proof = { nonce: 'x', signature: 'x' }
+      await expect(sam.mutation(api.keys.setup, { ...device.args, publicKey, proof })).rejects.toThrow(
         /valid public key/,
       )
     }
@@ -206,14 +305,18 @@ describe('identity key setup', () => {
       await ctx.db.patch(member._id, {
         identityPublicKey: toBase64Url(identity.publicKey),
         identityKid: keyId(identity.publicKey),
+        signingPublicKey: toBase64Url(signingKeyPair(identity.privateKey).publicKey),
       })
     })
     expect((await sam.query(api.keys.identity, {})).state).toBe('needsBackup')
     const device = firstDevice('sam', 'correct horse battery', identity)
     await expect(
-      sam.mutation(api.keys.setup, { ...device.args, proof: toBase64Url(new Uint8Array(32)) }),
-    ).rejects.toThrow(/expired/)
-    await sam.mutation(api.keys.setup, { ...device.args, proof: await proofFrom(sam, identity) })
+      sam.mutation(api.keys.setup, {
+        ...device.args,
+        proof: { nonce: toBase64Url(new Uint8Array(32)), signature: 'x' },
+      }),
+    ).rejects.toThrow(/proofRefused/)
+    await setUp(sam, device)
     expect((await sam.query(api.keys.identity, {})).state).toBe('ready')
   })
 
@@ -226,12 +329,14 @@ describe('identity key setup', () => {
       await ctx.db.patch(member._id, {
         identityPublicKey: toBase64Url(identity.publicKey),
         identityKid: keyId(identity.publicKey),
+        signingPublicKey: toBase64Url(signingKeyPair(identity.privateKey).publicKey),
       })
     })
     // Two devices holding the key, each with its own new recovery key, racing to finish.
     const a = firstDevice('sam', 'correct horse battery', identity)
     const b = firstDevice('sam', 'correct horse battery', identity)
-    const [proofA, proofB] = [await proofFrom(sam, identity), await proofFrom(sam, identity)]
+    const proofA = await proofFor(sam, identity, 'setup', setupFields(a.args))
+    const proofB = await proofFor(sam, identity, 'setup', setupFields(b.args))
     const results = await Promise.all([
       sam.mutation(api.keys.setup, { ...a.args, proof: proofA }),
       sam.mutation(api.keys.setup, { ...b.args, proof: proofB }),
@@ -262,17 +367,18 @@ describe('replacing backups', () => {
       kid: device.kid,
       kind: 'recovery',
     })
-    const proof = await proofFrom(sam, device.identity)
-    await expect(
-      sam.mutation(api.keys.putBackup, { kind: 'recovery', ...wrap, proof, expectedRevision: 0 }),
-    ).rejects.toThrow(/another device/)
-    expect(await sam.mutation(api.keys.putBackup, { kind: 'recovery', ...wrap, proof, expectedRevision: 1 })).toEqual({
-      revision: 2,
-    })
+    const args = (expectedRevision: number) => ({ kind: 'recovery' as const, ...wrap, expectedRevision })
+    const proofAt = (expectedRevision: number) =>
+      proofFor(sam, device.identity, 'backup', backupFields(args(expectedRevision)))
+    await expect(sam.mutation(api.keys.putBackup, { ...args(0), proof: await proofAt(0) })).rejects.toThrow(
+      /another device/,
+    )
+    const proof = await proofAt(1)
+    // A proof covers its own arguments only.
+    await expect(sam.mutation(api.keys.putBackup, { ...args(1), ct: wrap.nonce + wrap.nonce, proof })).rejects.toThrow()
+    expect(await sam.mutation(api.keys.putBackup, { ...args(1), proof })).toEqual({ revision: 2 })
     // The same proof doesn't work twice.
-    await expect(
-      sam.mutation(api.keys.putBackup, { kind: 'recovery', ...wrap, proof, expectedRevision: 2 }),
-    ).rejects.toThrow(/expired/)
+    await expect(sam.mutation(api.keys.putBackup, { ...args(2), proof })).rejects.toThrow(/used or unknown/)
     const { backups } = await sam.query(api.keys.identity, {})
     const stored = backups.find((b) => b.kind === 'recovery')!
     expect(stored.revision).toBe(2)
@@ -481,7 +587,10 @@ describe('replacing backups', () => {
     // Without a proof, nothing goes.
     await registerPasskey(t, 'sam', credential(3))
     await expect(
-      sam.mutation(api.keys.removePasskey, { credentialId: credential(3), proof: 'p'.repeat(43) }),
+      sam.mutation(api.keys.removePasskey, {
+        credentialId: credential(3),
+        proof: { nonce: 'p'.repeat(43), signature: 's'.repeat(86) },
+      }),
     ).rejects.toThrow(/proof/)
     expect(await registeredPasskeys(t, 'sam')).toEqual([credential(3)])
   })
@@ -491,12 +600,31 @@ describe('replacing backups', () => {
     const { sam, device } = await ready_(t)
     const alex = await fresh(t, 'alex')
     expect((await alex.query(api.keys.identity, {})).backups).toHaveLength(0)
-    await expect(alex.mutation(api.keys.challenge, {})).rejects.toThrow(/Set up/)
-    const samProof = await proofFrom(sam, device.identity)
+    const samProof = await proofFor(sam, device.identity, 'backup', removePasskeyFields('removePasskeyBackup', 'x'))
     // Alex has no key, so nothing of Sam's counts as a proof for Alex.
     await expect(alex.mutation(api.keys.removePasskeyBackup, { credentialId: 'x', proof: samProof })).rejects.toThrow(
       /Set up/,
     )
+    // Nor does a challenge Sam was given, for Alex with a key.
+    const alexKey = firstDevice('alex', 'alex password!')
+    await alex.mutation(api.keys.setup, {
+      ...alexKey.args,
+      proof: await proofFor(alex, alexKey.identity, 'setup', setupFields(alexKey.args)),
+    })
+    const { userId, sid } = await whoIs(alex)
+    const fields = removePasskeyFields('removePasskeyBackup', 'x')
+    const signed = signProof(
+      signingKeyPair(alexKey.identity.privateKey),
+      { iss: 'local', userId, sid, op: 'backup', kv: 1 },
+      fromBase64Url(samProof.nonce),
+      fields,
+    )
+    await expect(
+      alex.mutation(api.keys.removePasskeyBackup, {
+        credentialId: 'x',
+        proof: { nonce: samProof.nonce, signature: signed },
+      }),
+    ).rejects.toThrow(/another person/)
   })
 })
 
@@ -610,8 +738,8 @@ describe('changing the password', { timeout: 30_000 }, () => {
     const { sam, device } = await withPassword(t, 'auth-old-password')
     const { sessionId } = (await sam.query(api.members.me, {}))!
     const before = await signInHash(t)
-    const proof = await proofFrom(sam, device.identity)
     const wrap = { ...newWrap(device, 'new password!!'), expectedRevision: 1, sessionId }
+    const proof = await proofFor(sam, device.identity, 'password', passwordFields(wrap))
     // The session ends while the action runs: between its check and the mutations it calls.
     expect(await t.mutation(internal.auth.endSessionByToken, { token: 'token-sam' })).toBe('ended')
     const changed = { data: { code: 'sessionChanged' } }
@@ -696,7 +824,18 @@ describe('changing the password', { timeout: 30_000 }, () => {
     await expect(
       attempt({ newWrap: { ...wrap, params: { ...wrap.params, memlimit: MIN_MEMLIMIT - 1 } } }),
     ).rejects.toThrow(/settings/)
-    await expect(attempt({ proof: toBase64Url(new Uint8Array(32)) })).rejects.toThrow(/expired/)
+    await expect(
+      attempt({ proof: { nonce: toBase64Url(new Uint8Array(32)), signature: toBase64Url(new Uint8Array(64)) } }),
+    ).rejects.toThrow(/proofRefused/)
+    // A proof made for other arguments (a wrap this action isn't given) is refused too.
+    const other = newWrap(device, 'other password!!')
+    const misplaced = await proofFor(
+      sam,
+      device.identity,
+      'password',
+      passwordFields({ ...other, expectedRevision: 1 }),
+    )
+    await expect(attempt({ proof: misplaced })).rejects.toThrow(/signature/)
     expect(await signInHash(t)).toBe(before)
     const password = await t.run(
       async (ctx) =>
@@ -804,19 +943,28 @@ describe('key writes bound to a session', () => {
     const alice = await fresh(t, 'alice')
     const { sessionId } = (await alice.query(api.members.me, {}))!
     const device = firstDevice('alice', 'alice password!!')
-    const { sealed } = await alice.mutation(api.keys.challenge, {
-      publicKey: toBase64Url(device.identity.publicKey),
-      sessionId,
-    })
-    const proof = toBase64Url(openSealedBox(fromBase64Url(sealed), device.identity))
-    expect(await alice.mutation(api.keys.setup, { ...device.args, proof, sessionId })).toEqual({
+    const { nonce } = await alice.mutation(api.keys.challenge, { op: 'setup', sessionId })
+    const signature = signProof(
+      signingKeyPair(device.identity.privateKey),
+      { iss: 'local', userId: 'alice', sid: sessionId, op: 'setup', kv: 1 },
+      fromBase64Url(nonce),
+      setupFields(device.args),
+    )
+    expect(await alice.mutation(api.keys.setup, { ...device.args, proof: { nonce, signature }, sessionId })).toEqual({
       kid: device.kid,
+      kv: 1,
       stored: ['password', 'recovery'],
+      share: null,
     })
 
     const bob = await fresh(t, 'bob')
     const bobDevice = firstDevice('bob', 'bob password!!!!')
-    expect(await setUp(bob, bobDevice)).toEqual({ kid: bobDevice.kid, stored: ['password', 'recovery'] })
+    expect(await setUp(bob, bobDevice)).toEqual({
+      kid: bobDevice.kid,
+      kv: 1,
+      stored: ['password', 'recovery'],
+      share: null,
+    })
   })
 
   it('refuses, writing nothing, when the shared client has switched to another account', async () => {
@@ -827,21 +975,24 @@ describe('key writes bound to a session', () => {
     // Bob signed in from another tab, so the page's calls now run as him.
     const bob = await fresh(t, 'bob')
     const device = firstDevice('alice', 'alice password!!')
-    const publicKey = toBase64Url(device.identity.publicKey)
     const before = await rows(t, 'bob')
 
-    await expect(bob.mutation(api.keys.challenge, { publicKey, sessionId: alicePage })).rejects.toMatchObject(
+    await expect(bob.mutation(api.keys.challenge, { op: 'setup', sessionId: alicePage })).rejects.toMatchObject(
       sessionChanged,
     )
     await expect(
-      bob.mutation(api.keys.setup, { ...device.args, proof: 'p'.repeat(43), sessionId: alicePage }),
+      bob.mutation(api.keys.setup, {
+        ...device.args,
+        proof: { nonce: 'p'.repeat(43), signature: 's'.repeat(86) },
+        sessionId: alicePage,
+      }),
     ).rejects.toMatchObject(sessionChanged)
     await expect(
       bob.mutation(api.keys.putBackup, {
         kind: 'recovery',
         nonce: 'n'.repeat(32),
         ct: 'c'.repeat(64),
-        proof: 'p'.repeat(43),
+        proof: { nonce: 'p'.repeat(43), signature: 's'.repeat(86) },
         expectedRevision: 0,
         sessionId: alicePage,
       }),
@@ -849,14 +1000,14 @@ describe('key writes bound to a session', () => {
     await expect(
       bob.mutation(api.keys.removePasskeyBackup, {
         credentialId: credential(1),
-        proof: 'p'.repeat(43),
+        proof: { nonce: 'p'.repeat(43), signature: 's'.repeat(86) },
         sessionId: alicePage,
       }),
     ).rejects.toMatchObject(sessionChanged)
     await expect(
       bob.mutation(api.keys.removePasskey, {
         credentialId: credential(1),
-        proof: 'p'.repeat(43),
+        proof: { nonce: 'p'.repeat(43), signature: 's'.repeat(86) },
         sessionId: alicePage,
       }),
     ).rejects.toMatchObject(sessionChanged)
@@ -866,7 +1017,7 @@ describe('key writes bound to a session', () => {
         currentAuthPassword: 'a'.repeat(43),
         newAuthPassword: 'b'.repeat(43),
         newWrap: { nonce: 'n'.repeat(32), ct: 'c'.repeat(64), params: newPasswordParams() },
-        proof: 'p'.repeat(43),
+        proof: { nonce: 'p'.repeat(43), signature: 's'.repeat(86) },
         expectedRevision: 1,
         sessionId: alicePage,
       }),
@@ -927,8 +1078,6 @@ describe('key writes bound to a session', () => {
     const alice = await fresh(t, 'alice')
     const { sessionId } = (await alice.query(api.members.me, {}))!
     expect(await t.mutation(internal.auth.endSessionByToken, { token: 'token-alice' })).toBe('ended')
-    await expect(alice.mutation(api.keys.challenge, { publicKey: LOW_ORDER, sessionId })).rejects.toMatchObject(
-      sessionChanged,
-    )
+    await expect(alice.mutation(api.keys.challenge, { op: 'setup', sessionId })).rejects.toMatchObject(sessionChanged)
   })
 })
