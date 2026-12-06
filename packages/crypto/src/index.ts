@@ -4,6 +4,9 @@
 // testdata/vectors.json.
 
 import sodium from 'libsodium-wrappers-sumo'
+import { signingKeyPair } from './identity.ts'
+
+export * from './identity.ts'
 
 /** Resolves once libsodium has loaded. Call before anything else in this module. */
 export async function ready(): Promise<void> {
@@ -264,6 +267,17 @@ export interface KeyBackupContext {
   kind: KeyBackupKind
 }
 
+/**
+ * A wrap in core mode (ADR 0016 of the v2 repository, §3): it binds the deployment (Core's
+ * issuer), the person and the identity version, so it can't be moved to another of any of them.
+ */
+export interface CoreBackupContext {
+  iss: string
+  userId: string
+  kv: number
+  kind: KeyBackupKind
+}
+
 const WRAPPING_KEY_BYTES = 32
 /** Argon2id at 3 passes over 64 MiB: about a second in a browser, and costly to guess at. */
 const PASSWORD_OPSLIMIT = 3
@@ -271,7 +285,15 @@ const PASSWORD_MEMLIMIT = 64 * 1024 * 1024
 /** The weakest settings a key backup may use. The server refuses anything below them. */
 export const MIN_PASSWORD_PARAMS = { opslimit: PASSWORD_OPSLIMIT, memlimit: PASSWORD_MEMLIMIT } as const
 
-function backupAssociatedData({ userId, kid, kind }: KeyBackupContext): Uint8Array {
+function backupAssociatedData(context: KeyBackupContext | CoreBackupContext): Uint8Array {
+  if ('iss' in context) {
+    const { iss, userId, kv, kind } = context
+    if (!iss || !userId || !Number.isSafeInteger(kv) || kv < 1) {
+      throw new SealError('A key backup needs a deployment, an owner and a version')
+    }
+    return sodium.from_string(`trioditis/v2/keybackup/${iss}/${userId}/${kv}/${kind}`)
+  }
+  const { userId, kid, kind } = context
   if (!userId || !kid) throw new SealError('A key backup needs an owner and a key ID')
   return sodium.from_string(`trioditis/v1/keybackup/${userId}/${kid}/${kind}`)
 }
@@ -326,7 +348,7 @@ export function passkeyKey(prfOutput: Uint8Array): Uint8Array {
 export function wrapIdentityKey(
   privateKey: Uint8Array,
   wrappingKey: Uint8Array,
-  context: KeyBackupContext,
+  context: KeyBackupContext | CoreBackupContext,
 ): WrappedKey {
   if (wrappingKey.length !== WRAPPING_KEY_BYTES) throw new SealError('A wrapping key is 32 bytes')
   const nonce = sodium.randombytes_buf(NONCE_BYTES)
@@ -347,7 +369,7 @@ export function wrapIdentityKey(
 export function unwrapIdentityKey(
   wrapped: WrappedKey,
   wrappingKey: Uint8Array,
-  context: KeyBackupContext,
+  context: KeyBackupContext | CoreBackupContext,
   publicKey: Uint8Array,
 ): KeyPair {
   let privateKey: Uint8Array
@@ -385,9 +407,10 @@ export function makeKeyBackup(privateKey: Uint8Array, password: string, userId: 
 
 /**
  * Everything `keys.setup` takes for an identity key, from a password, except the proof: the
- * public key, the password backup and a recovery-key backup, plus the recovery key's text.
- * Both wraps are opened again before it returns, and it throws unless both give back this
- * same key. The first-device flow and scripts that set up a known account (previews) use it.
+ * public key, its signing key's public half, the password backup and a recovery-key backup,
+ * plus the recovery key's text. Both wraps are opened again before it returns, and it throws
+ * unless both give back this same key. The first-device flow and scripts that set up a known
+ * account (previews) use it.
  */
 export function makeKeySetup(privateKey: Uint8Array, password: string, userId: string) {
   const backup = makeKeyBackup(privateKey, password, userId)
@@ -397,7 +420,34 @@ export function makeKeySetup(privateKey: Uint8Array, password: string, userId: s
   const recoveryWrap = wrapIdentityKey(privateKey, recovery.bytes, context)
   unwrapIdentityKey(recoveryWrap, decodeRecoveryKey(recovery.text), context, publicKey)
   return {
-    args: { publicKey: backup.publicKey, password: backup.password, recovery: recoveryWrap },
+    args: {
+      publicKey: backup.publicKey,
+      signingPublicKey: toBase64Url(signingKeyPair(privateKey).publicKey),
+      password: backup.password,
+      recovery: recoveryWrap,
+    },
+    recoveryText: recovery.text,
+  }
+}
+
+/**
+ * Everything core mode's `keys.setup` takes for an identity, except the proof: the public key,
+ * the signing key's public half, and the recovery-key wrap (no password wrap: ADR 0016 §3), plus
+ * the recovery key's text. The wrap is opened again from the text before it returns.
+ */
+export function makeCoreKeySetup(privateKey: Uint8Array, context: { iss: string; userId: string; kv: number }) {
+  const { publicKey } = keyPairFromPrivateKey(privateKey)
+  const recovery = generateRecoveryKey()
+  const wrapContext = { ...context, kind: 'recovery' } as const
+  const recoveryWrap = wrapIdentityKey(privateKey, recovery.bytes, wrapContext)
+  unwrapIdentityKey(recoveryWrap, decodeRecoveryKey(recovery.text), wrapContext, publicKey)
+  sodium.memzero(recovery.bytes)
+  return {
+    args: {
+      publicKey: toBase64Url(publicKey),
+      signingPublicKey: toBase64Url(signingKeyPair(privateKey).publicKey),
+      recovery: recoveryWrap,
+    },
     recoveryText: recovery.text,
   }
 }
@@ -430,7 +480,10 @@ export function authPassword(password: string, email: string): string {
   return toBase64Url(sodium.crypto_generichash(32, stretched, null))
 }
 
-/** Opens a sealed box made for `keyPair` (libsodium `crypto_box_seal`), such as a key challenge. */
+/**
+ * Opens a sealed box made for `keyPair` (libsodium `crypto_box_seal`). Never on a challenge the
+ * server chose: proofs are signatures (identity.ts), and the one legacy proof checks its form.
+ */
 export function openSealedBox(sealed: Uint8Array, keyPair: KeyPair): Uint8Array {
   try {
     return sodium.crypto_box_seal_open(sealed, keyPair.publicKey, keyPair.privateKey)

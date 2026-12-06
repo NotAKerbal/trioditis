@@ -10,7 +10,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "vectors": "node --experimental-strip-types scripts/write-vectors.ts"
+    "vectors": "node --experimental-strip-types scripts/write-vectors.ts",
+    "identity-vectors": "node --experimental-strip-types scripts/write-identity-vectors.ts"
   },
   "dependencies": {
     "libsodium-wrappers-sumo": "0.8.4"
