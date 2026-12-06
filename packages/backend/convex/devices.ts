@@ -49,17 +49,36 @@ const revoked = () => {
  * identity version.
  */
 export const challenge = mutation({
-  args: { deviceId: v.string() },
+  args: { deviceId: v.string(), op: v.optional(v.union(v.literal('unlock'), v.literal('advance'))) },
   returns: v.object({ nonce: v.string(), expiresAt: v.number() }),
-  handler: async (ctx, { deviceId }) => {
+  handler: async (ctx, { deviceId, op = 'unlock' }) => {
     coreOnly()
     const member = await requireMember(ctx)
     const device = await ownDevice(ctx, member, deviceId)
     if (device.revokedAt || !device.share) return revoked()
-    const { binding } = await proofSigner(ctx, member, 'unlock', 'device', deviceId)
+    const { binding } = await proofSigner(ctx, member, op, 'device', deviceId)
     return await issueNonce(ctx, binding)
   },
 })
+
+const rotationRow = v.object({ from: v.number(), to: v.number(), salt: v.string(), nonce: v.string(), ct: v.string() })
+
+/**
+ * The rotations from version `from` to `to`, in order, each the next's start (slice 1c), or null
+ * when one is missing (a reset removed them): such a device recovers by the recovery key.
+ */
+async function rotationsBetween(ctx: MutationCtx, userId: string, from: number, to: number) {
+  const out: { from: number; to: number; salt: string; nonce: string; ct: string }[] = []
+  for (let kv = from; kv < to; kv++) {
+    const row = await ctx.db
+      .query('identityRotations')
+      .withIndex('by_user', (q) => q.eq('userId', userId).eq('from', kv))
+      .unique()
+    if (!row || row.to !== kv + 1) return null
+    out.push({ from: row.from, to: row.to, salt: row.salt, nonce: row.nonce, ct: row.ct })
+  }
+  return out
+}
 
 /**
  * Releases the device's share `S` to its own `K_sig` signature over `unlockMessage` (the
@@ -70,8 +89,15 @@ export const challenge = mutation({
  * or one of an older identity version gets nothing.
  */
 export const unlock = mutation({
-  args: { deviceId: v.string(), nonce: v.string(), signature: v.string(), stepToken: v.string() },
-  returns: v.object({ share: v.string(), kv: v.number() }),
+  args: {
+    deviceId: v.string(),
+    nonce: v.string(),
+    signature: v.string(),
+    stepToken: v.string(),
+    /** The version of the device's own copy (its `C`); the device's row's when left out. */
+    kv: v.optional(v.number()),
+  },
+  returns: v.object({ share: v.string(), kv: v.number(), rotations: v.array(rotationRow) }),
   handler: async (ctx, args) => {
     coreOnly()
     const lease = await redeemStepToken(
@@ -84,8 +110,13 @@ export const unlock = mutation({
     if (member.userId !== lease.userId) return refuseProof('not the caller')
     const device = await ownDevice(ctx, member, args.deviceId)
     if (device.revokedAt || !device.share) return revoked()
-    const kv = identityVersion(member)
-    if (device.kv !== kv) return revoked()
+    const current = identityVersion(member)
+    // The copy's version: from the one it was enrolled at to the row's (a device whose new copy
+    // after a rotation wasn't kept yet names the one before).
+    const kv = args.kv ?? device.kv
+    if (!Number.isSafeInteger(kv) || kv < (device.enrolledKv ?? device.kv) || kv > device.kv) return revoked()
+    const rotations = await rotationsBetween(ctx, member.userId, kv, current)
+    if (!rotations) return revoked()
     const { iss, binding } = await proofSigner(ctx, member, 'unlock', 'device', args.deviceId)
     const nonce = await takeNonce(ctx, args.nonce, binding)
     const message = unlockMessage(
@@ -94,7 +125,34 @@ export const unlock = mutation({
     )
     if (!verifyP256(args.signature, message, device.sigPublicKey)) return refuseProof('signature')
     await ctx.db.patch(device._id, { lastUnlockAt: Date.now() })
-    return { share: device.share, kv }
+    return { share: device.share, kv, rotations }
+  },
+})
+
+/**
+ * Moves this device's row to the current identity version once it followed the rotations its
+ * unlock gave it (slice 1c): a `K_sig` signature over the unlock message for `advance` at the
+ * current version, with a fresh `devices.challenge({ op: 'advance' })`. The device keeps its new
+ * copy only after this answers, and an unlock may still name the version before.
+ */
+export const advance = mutation({
+  args: { deviceId: v.string(), nonce: v.string(), signature: v.string() },
+  returns: v.object({ kv: v.number() }),
+  handler: async (ctx, args) => {
+    coreOnly()
+    const member = await requireMember(ctx)
+    const device = await ownDevice(ctx, member, args.deviceId)
+    if (device.revokedAt || !device.share) return revoked()
+    const kv = identityVersion(member)
+    const { iss, binding } = await proofSigner(ctx, member, 'advance', 'device', args.deviceId)
+    const nonce = await takeNonce(ctx, args.nonce, binding)
+    const message = unlockMessage(
+      { iss, userId: member.userId, sid: binding.sid, deviceId: args.deviceId, kv, op: 'advance' },
+      nonce,
+    )
+    if (!verifyP256(args.signature, message, device.sigPublicKey)) return refuseProof('signature')
+    if (device.kv < kv) await ctx.db.patch(device._id, { kv, enrolledKv: device.enrolledKv ?? device.kv })
+    return { kv }
   },
 })
 

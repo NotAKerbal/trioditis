@@ -499,12 +499,49 @@ export default defineSchema({
     sigPublicKey: v.string(),
     share: v.optional(v.string()),
     kv: v.number(),
+    /**
+     * The identity version it was enrolled at (unset: `kv`'s first value). An unlock may name any
+     * version from this one to `kv`: a device whose new copy after a rotation wasn't kept yet.
+     */
+    enrolledKv: v.optional(v.number()),
     createdAt: v.number(),
     lastUnlockAt: v.optional(v.number()),
     revokedAt: v.optional(v.number()),
   })
     .index('by_user', ['userId'])
     .index('by_deviceId', ['deviceId']),
+
+  /**
+   * Rotations (ADR 0016 §3, slice 1c): the new identity of version `to`, wrapped under a key only
+   * the old identity (version `from`) and `salt` give together. `salt` is released only with an
+   * active device's share, so the person's remaining devices follow a rotation at their next
+   * unlock and a revoked device that kept the old identity can't. Kept until a reset.
+   */
+  identityRotations: defineTable({
+    userId: v.string(),
+    from: v.number(),
+    to: v.number(),
+    salt: v.string(),
+    nonce: v.string(),
+    ct: v.string(),
+    createdAt: v.number(),
+  }).index('by_user', ['userId', 'from']),
+
+  /**
+   * Older identities (slice 1c): each one replaced by a rotation, wrapped under a key the newer
+   * identity (`by`) gives, so whoever holds the newest opens every older one and history sealed
+   * to them stays readable. Deleted by a reset (that history is unreadable then).
+   */
+  identityHistory: defineTable({
+    userId: v.string(),
+    kv: v.number(),
+    kid: v.string(),
+    publicKey: v.string(),
+    by: v.number(),
+    nonce: v.string(),
+    ct: v.string(),
+    createdAt: v.number(),
+  }).index('by_user', ['userId', 'kv']),
 
   /**
    * Messages to send later. At `sendAt` each becomes an ordinary send in the outbox. Until

@@ -56,6 +56,7 @@ import type * as people from "../people.js";
 import type * as preferences from "../preferences.js";
 import type * as quarantine from "../quarantine.js";
 import type * as rateLimits from "../rateLimits.js";
+import type * as restore from "../restore.js";
 import type * as scheduled from "../scheduled.js";
 import type * as server from "../server.js";
 import type * as updates from "../updates.js";
@@ -116,6 +117,7 @@ declare const fullApi: ApiFromModules<{
   preferences: typeof preferences;
   quarantine: typeof quarantine;
   rateLimits: typeof rateLimits;
+  restore: typeof restore;
   scheduled: typeof scheduled;
   server: typeof server;
   updates: typeof updates;

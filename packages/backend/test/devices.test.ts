@@ -252,7 +252,7 @@ describe('trusted devices', () => {
     const sam = await signInCore(t, keys)
     const device = await newDevice()
     const made = await setUp(sam, device)
-    expect(await unlock(sam, device)).toEqual({ share: made.share, kv: 1 })
+    expect(await unlock(sam, device)).toEqual({ rotations: [], share: made.share, kv: 1 })
 
     // A token holder without the device's K_sig gets no share: another key, garbage, nothing.
     const other = await newDevice()

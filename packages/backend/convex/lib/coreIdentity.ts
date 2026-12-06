@@ -129,14 +129,23 @@ export type StepClaims = {
   rep: number
   op: StepOp
   ctx: string
-  /** When the Core sign-in it was issued for signed in (s). */
+  /**
+   * When the Core sign-in it was issued for signed in (s); for `reset`, when the person verified
+   * again in Core.
+   */
   authTime: number
+  /** `reset` only: how the person verified again in Core (`pwd`, `hwk`). */
+  amr: string[] | null
   iat: number
   exp: number
 }
 
 /** `setup` needs a Core sign-in this recent (ADR §1, Fresh verification). */
 export const SETUP_AUTH_MAX_S = 10 * 60
+/** `reset` needs the person to have verified again in Core this recently (ADR §1). */
+export const RESET_VERIFY_MAX_S = 2 * 60
+/** The verification methods a `reset` accepts: a password, or a passkey with user verification. */
+const FRESH_AMR = ['pwd', 'hwk']
 
 /**
  * A refusal's reason, from jose's error: its code and the claim it names, never a value the
@@ -271,7 +280,15 @@ export async function verifyStepToken(token: string, nowMs = Date.now()): Promis
   if (typeof payload.ctx !== 'string' || !STEP_CTX.test(payload.ctx)) return { reason: 'ctx' }
   const authTime = payload.auth_time
   if (!isInt(authTime) || authTime > (payload.iat as number) + SKEW_S) return { reason: 'auth_time' }
+  let amr: string[] | null = null
+  if ('amr' in payload) {
+    const raw = payload.amr
+    if (!Array.isArray(raw) || raw.length < 1 || raw.length > 4) return { reason: 'amr' }
+    if (!raw.every((m) => typeof m === 'string' && /^[a-z]{2,8}$/.test(m))) return { reason: 'amr' }
+    amr = raw as string[]
+  }
   return {
+    amr,
     iss: payload.iss as string,
     sub: payload.sub as string,
     sid: payload.sid as string,
@@ -326,6 +343,14 @@ export async function boundCaller(ctx: QueryCtx): Promise<Bound> {
   if (token.gen !== lease.gen || token.rep !== lease.rep || lease.rep !== currentRep()) {
     return { ok: false, reason: 'generation or epoch' }
   }
+  // The generation is the person's scope (ADR §2): once any sign-in of theirs claimed a newer
+  // one (Core raised it on a suspension, a grant or role change, a password or passkey change),
+  // every lease still at an older one reaches nothing, whichever sign-in it is.
+  const member = await ctx.db
+    .query('members')
+    .withIndex('by_userId', (q) => q.eq('userId', lease.userId))
+    .unique()
+  if (!member || lease.gen < (member.identityGeneration ?? 0)) return { ok: false, reason: 'older generation' }
   return { ok: true, lease, token }
 }
 
@@ -355,7 +380,12 @@ export const STEP_REFUSED = 'stepRefused'
  * of the call's own arguments). `setup` also needs the Core sign-in to be at most 10 minutes old
  * (`auth_time`). Returns the caller's lease; throws `stepRefused` otherwise.
  */
-export async function redeemStepToken(ctx: MutationCtx, token: string, op: StepOp, opCtx: string) {
+export async function redeemStepToken(
+  ctx: MutationCtx,
+  token: string,
+  op: StepOp,
+  opCtx: string,
+): Promise<Doc<'coreLeases'>> {
   const caller = await liveCaller(ctx)
   if (!caller.ok) throw new ConvexError({ code: STEP_REFUSED, reason: `caller: ${caller.reason}` })
   const step = await verifyStepToken(token)
@@ -364,6 +394,15 @@ export async function redeemStepToken(ctx: MutationCtx, token: string, op: StepO
   if (step.ctx !== opCtx) throw new ConvexError({ code: STEP_REFUSED, reason: 'ctx' })
   if (op === 'setup' && step.authTime < Math.floor(Date.now() / 1000) - SETUP_AUTH_MAX_S - SKEW_S) {
     throw new ConvexError({ code: STEP_REFUSED, reason: 'auth_time' })
+  }
+  // `reset` (a new identity): a fresh verification in Core, its method and time in the token.
+  if (op === 'reset') {
+    if (!step.amr || !step.amr.some((m) => FRESH_AMR.includes(m))) {
+      throw new ConvexError({ code: STEP_REFUSED, reason: 'amr' })
+    }
+    if (step.authTime < Math.floor(Date.now() / 1000) - RESET_VERIFY_MAX_S - SKEW_S) {
+      throw new ConvexError({ code: STEP_REFUSED, reason: 'auth_time' })
+    }
   }
   const lease = caller.lease
   if (

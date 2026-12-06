@@ -218,6 +218,16 @@ export const leaseState = internalQuery({
   },
 })
 
+/**
+ * The restore epoch this deployment's functions read now (its settings, never a backup): the
+ * verifier's acknowledgment project.sh waits for after it moves the epoch (ADR §3, step 4).
+ */
+export const epoch = internalQuery({
+  args: {},
+  returns: v.union(v.null(), v.number()),
+  handler: async () => currentRep(),
+})
+
 /** Step tokens past their end can't be redeemed anyway; their rows go after a margin. */
 export const pruneStepTokens = internalMutation({
   args: {},

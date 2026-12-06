@@ -65,3 +65,48 @@ export function enrollFields(device: Device): Fields {
 export function deviceIdFields(deviceId: string): Fields {
   return [deviceId]
 }
+
+/** `keys.rotate`: the new identity, its recovery wrap, the wrap for the other devices, and the history wrap. */
+export function rotateFields(args: {
+  publicKey: string
+  signingPublicKey: string
+  recovery: Wrap
+  rotation: Wrap & { salt: string }
+  history: Wrap
+  fromKv: number
+}): Fields {
+  const { publicKey, signingPublicKey, recovery, rotation, history, fromKv } = args
+  return [
+    publicKey,
+    signingPublicKey,
+    recovery.nonce,
+    recovery.ct,
+    rotation.salt,
+    rotation.nonce,
+    rotation.ct,
+    history.nonce,
+    history.ct,
+    fromKv,
+  ]
+}
+
+/** `keys.reset`: a new identity in place of one the person can no longer open. */
+export function resetFields(args: {
+  publicKey: string
+  signingPublicKey: string
+  recovery: Wrap
+  device?: Device
+  fromKv: number
+}): Fields {
+  const { publicKey, signingPublicKey, recovery, device, fromKv } = args
+  return [
+    publicKey,
+    signingPublicKey,
+    recovery.nonce,
+    recovery.ct,
+    device?.deviceId ?? null,
+    device?.sigPublicKey ?? null,
+    device?.label ?? null,
+    fromKv,
+  ]
+}

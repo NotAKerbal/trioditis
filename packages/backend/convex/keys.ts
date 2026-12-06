@@ -10,7 +10,14 @@ import { decode, decodedLength, encode, isPublicKey, keyIdOf } from './lib/envel
 import { sha256Hex } from './lib/hash'
 import { sealBox } from './lib/seal'
 import { identityMode, liveCaller, redeemStepToken } from './lib/coreIdentity'
-import { backupFields, passwordFields, removePasskeyFields, setupFields } from './lib/proofFields'
+import {
+  backupFields,
+  passwordFields,
+  removePasskeyFields,
+  resetFields,
+  rotateFields,
+  setupFields,
+} from './lib/proofFields'
 import {
   type ChallengeBinding,
   type Fields,
@@ -124,7 +131,7 @@ export const proofArg = v.object({ nonce: v.string(), signature: v.string() })
 export type Proof = { nonce: string; signature: string }
 
 /** What an SK challenge can be for. */
-const SK_OPS: readonly string[] = ['setup', 'enroll', 'revoke', 'backup', 'password']
+const SK_OPS: readonly string[] = ['setup', 'enroll', 'revoke', 'backup', 'password', 'rotate', 'reset']
 
 /**
  * The sign-in a proof is made in, and so what its challenge is bound to: in core mode the
@@ -187,6 +194,7 @@ export async function checkProof(
   }
   const message = proofMessage({ iss, userId: member.userId, sid: binding.sid, op, kv: binding.kv }, nonce, fields)
   if (!verifyEd25519(proof.signature, message, signingPublicKey)) refuseProof('signature')
+  return { iss, sid: binding.sid, kv: binding.kv, nonce }
 }
 
 /** The proof for a change to the person's existing key. */
@@ -332,6 +340,7 @@ export async function enrollDevice(
     sigPublicKey: device.sigPublicKey,
     share,
     kv: identityVersion(member),
+    enrolledKv: identityVersion(member),
     createdAt: Date.now(),
   })
   await audit(ctx, { kind: 'user', id: member.userId }, 'device.enroll', device.deviceId)
@@ -436,6 +445,183 @@ export const setup = mutation({
     }
     const share = args.device ? await enrollDevice(ctx, { ...member, identityVersion: kv }, args.device) : null
     return { kid, kv, stored: [...missing], share }
+  },
+})
+
+/** Rotation and reset are core mode's (ADR 0016 §3; slice 1c). */
+function coreOnly() {
+  if (identityMode() !== 'core') throw new ConvexError({ code: 'notAvailable', message: 'Not available here.' })
+}
+
+/** The new identity's keys: valid, and not the current identity's. */
+function checkNewIdentity(member: Doc<'members'>, publicKey: string, signingPublicKey: string) {
+  if (!isPublicKey(publicKey)) throw new ConvexError('That isn’t a valid public key.')
+  if (!isSigningKey(signingPublicKey)) throw new ConvexError('That isn’t a valid signing key.')
+  if (publicKey === member.identityPublicKey || signingPublicKey === member.signingPublicKey) {
+    refuseProof('not a new identity')
+  }
+}
+
+/** Every backup row of the person, replaced by a new recovery wrap at the next revision. */
+async function replaceAllBackups(
+  ctx: MutationCtx,
+  member: Doc<'members'>,
+  kid: string,
+  recovery: { nonce: string; ct: string },
+) {
+  const backups = await backupsOf(ctx, member.userId)
+  const revision = await nextRevision(ctx, member, backups)
+  for (const row of backups) await ctx.db.delete(row._id)
+  await ctx.db.insert('keyBackups', {
+    userId: member.userId,
+    kid,
+    kind: 'recovery',
+    ...recovery,
+    revision,
+    createdAt: Date.now(),
+  })
+}
+
+/**
+ * Rotates the identity (ADR 0016 §3, Revoking a device; slice 1c), from any unlocked device: a new
+ * IK and SK at version kv + 1, after a lost or suspect device was revoked, or a recovery key may
+ * have leaked. It needs a `rotate` step token for exactly these arguments, an SK proof by the
+ * current identity (`keys.challenge({ op: 'rotate' })`), and the same message signed at the new
+ * version by the new SK (so the new key is one the device holds). In one transaction:
+ *
+ * - the identity becomes the new one; every backup of the old one goes (its recovery key and any
+ *   passkey wrap open only the old identity), replaced by the new recovery key's wrap: a rotation
+ *   always makes a new recovery key, since a device never holds the recovery key itself, and one
+ *   that may have leaked must not open the new identity;
+ * - `rotation`: the new identity under a key the old identity and `rotation.salt` give together
+ *   (packages/crypto `rotationKey`). The salt is released only with an active device's share, so
+ *   each remaining device takes the new identity at its next unlock; a revoked device can't;
+ * - `history`: the old identity under a key the new one gives (`historyKey`), so messages sealed
+ *   to it stay readable to the person, and to nobody who holds only the old identity.
+ *
+ * Devices keep their rows at the old version until they follow (`devices.unlock` and
+ * `devices.advance`). The bridges' binding moves with the bridges themselves (phase 3).
+ */
+export const rotate = mutation({
+  args: {
+    publicKey: v.string(),
+    signingPublicKey: v.string(),
+    recovery: wrapped,
+    rotation: v.object({ salt: v.string(), nonce: v.string(), ct: v.string() }),
+    history: wrapped,
+    proof: proofArg,
+    newSignature: v.string(),
+    stepToken: v.string(),
+  },
+  returns: v.object({ kid: v.string(), kv: v.number() }),
+  handler: async (ctx, args) => {
+    coreOnly()
+    const member = await requireMember(ctx)
+    const fromKv = identityVersion(member)
+    const fields = rotateFields({ ...args, fromKv })
+    const lease = await redeemStepToken(ctx, args.stepToken, 'rotate', stepContext('rotate', fields))
+    if (member.userId !== lease.userId) return refuseProof('not the caller')
+    if (!member.identityPublicKey || !member.identityKid || !member.signingPublicKey) {
+      throw new ConvexError('Set up this account’s key first.')
+    }
+    checkNewIdentity(member, args.publicKey, args.signingPublicKey)
+    checkWrapped(args.recovery)
+    checkWrapped(args.rotation)
+    checkWrapped(args.history)
+    if (decodedLength(args.rotation.salt) !== 32) refuseProof('salt')
+    const { iss, sid, nonce } = await checkProof(ctx, member, 'rotate', args.proof, fields)
+    const toKv = fromKv + 1
+    const message = proofMessage({ iss, userId: member.userId, sid, op: 'rotate', kv: toKv }, nonce, fields)
+    if (!verifyEd25519(args.newSignature, message, args.signingPublicKey)) refuseProof('new signature')
+    const kid = keyIdOf(args.publicKey)
+    const now = Date.now()
+    await ctx.db.insert('identityHistory', {
+      userId: member.userId,
+      kv: fromKv,
+      kid: member.identityKid,
+      publicKey: member.identityPublicKey,
+      by: toKv,
+      ...args.history,
+      createdAt: now,
+    })
+    await ctx.db.insert('identityRotations', {
+      userId: member.userId,
+      from: fromKv,
+      to: toKv,
+      ...args.rotation,
+      createdAt: now,
+    })
+    await replaceAllBackups(ctx, member, kid, args.recovery)
+    await ctx.db.patch(member._id, {
+      identityPublicKey: args.publicKey,
+      identityKid: kid,
+      signingPublicKey: args.signingPublicKey,
+      identityVersion: toKv,
+    })
+    await audit(ctx, { kind: 'user', id: member.userId }, 'identity.rotate', kid)
+    return { kid, kv: toKv }
+  },
+})
+
+/**
+ * Starts over with a new identity (ADR 0016 §3, Lost everything; slice 1c), for someone who has
+ * no device, passkey or recovery key left to open theirs. It needs a `reset` step token, which
+ * Core issues only after the person verified again in Core in the last 2 minutes (its `amr` and
+ * `auth_time`), and an SK proof by the new key. Everything of the old identity goes: its backups,
+ * rotations and history (sealed history is unreadable from now on), and every device is revoked.
+ * This device may be enrolled at once (`device`), as at setup. The bridges move a person's binding
+ * only by the operator's fenced replacement (phase 3), so a stolen session can't take over their
+ * networks this way.
+ */
+export const reset = mutation({
+  args: {
+    publicKey: v.string(),
+    signingPublicKey: v.string(),
+    recovery: wrapped,
+    proof: proofArg,
+    stepToken: v.string(),
+    device: v.optional(deviceArg),
+  },
+  returns: v.object({ kid: v.string(), kv: v.number(), share: v.union(v.null(), v.string()) }),
+  handler: async (ctx, args) => {
+    coreOnly()
+    const member = await requireMember(ctx)
+    const fromKv = identityVersion(member)
+    const fields = resetFields({ ...args, fromKv })
+    const lease = await redeemStepToken(ctx, args.stepToken, 'reset', stepContext('reset', fields))
+    if (member.userId !== lease.userId) return refuseProof('not the caller')
+    if (!member.identityPublicKey) throw new ConvexError({ code: 'noIdentity', message: 'Set up Messages instead.' })
+    checkNewIdentity(member, args.publicKey, args.signingPublicKey)
+    checkWrapped(args.recovery)
+    await checkProof(ctx, member, 'reset', args.proof, fields, args.signingPublicKey)
+    const toKv = fromKv + 1
+    const kid = keyIdOf(args.publicKey)
+    for (const table of ['identityRotations', 'identityHistory'] as const) {
+      const rows = await ctx.db
+        .query(table)
+        .withIndex('by_user', (q) => q.eq('userId', member.userId))
+        .collect()
+      for (const row of rows) await ctx.db.delete(row._id)
+    }
+    const devices = await ctx.db
+      .query('devices')
+      .withIndex('by_user', (q) => q.eq('userId', member.userId))
+      .collect()
+    const now = Date.now()
+    for (const device of devices) {
+      if (device.share || !device.revokedAt)
+        await ctx.db.patch(device._id, { share: undefined, revokedAt: device.revokedAt ?? now })
+    }
+    await replaceAllBackups(ctx, member, kid, args.recovery)
+    await ctx.db.patch(member._id, {
+      identityPublicKey: args.publicKey,
+      identityKid: kid,
+      signingPublicKey: args.signingPublicKey,
+      identityVersion: toKv,
+    })
+    await audit(ctx, { kind: 'user', id: member.userId }, 'identity.reset', kid)
+    const share = args.device ? await enrollDevice(ctx, { ...member, identityVersion: toKv }, args.device) : null
+    return { kid, kv: toKv, share }
   },
 })
 
