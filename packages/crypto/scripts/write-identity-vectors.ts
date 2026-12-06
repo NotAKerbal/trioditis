@@ -70,6 +70,8 @@ const vectors = {
     nonce: toBase64Url(nonce),
     plaintextHex: hex(legacyProofPlaintext(userId, signing.publicKey, nonce)),
     signingKeyHashHex: hex(sodium.crypto_generichash(32, signing.publicKey, null)),
+    betterAuthUserId: 'k17a2b3c4d5e6f7g8h9j0kmnpqrstvwx',
+    betterAuthPlaintextHex: hex(legacyProofPlaintext('k17a2b3c4d5e6f7g8h9j0kmnpqrstvwx', signing.publicKey, nonce)),
   },
   wraps: {
     coreAssociatedData: `trioditis/v2/keybackup/${context.iss}/${userId}/1/recovery`,

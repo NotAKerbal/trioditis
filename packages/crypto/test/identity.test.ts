@@ -70,6 +70,14 @@ describe('identity vectors (testdata/identity-vectors.json)', () => {
     expect(sodium.to_string(plaintext.subarray(0, 25))).toBe('trioditis/v1/legacy-proof')
     expect(sodium.to_string(plaintext.subarray(25, 57))).toBe(vectors.legacy.userId)
     expect(hex(plaintext.subarray(57, 89))).toBe(vectors.legacy.signingKeyHashHex)
+    // A Better Auth id is named by its hash, still as 32 lowercase hex characters.
+    const other = legacyProofPlaintext(
+      vectors.legacy.betterAuthUserId,
+      signing.publicKey,
+      fromBase64Url(vectors.legacy.nonce),
+    )
+    expect(hex(other)).toBe(vectors.legacy.betterAuthPlaintextHex)
+    expect(sodium.to_string(other.subarray(25, 57))).toMatch(/^[0-9a-f]{32}$/)
   })
 
   it('opens the core recovery wrap and the device wrapping key as the vectors say', () => {
@@ -163,7 +171,7 @@ describe('the legacy proof', () => {
     const label = good.slice()
     label[0] = 0x54 // 'T'
     refuse(label)
-    expect(() => legacyProofPlaintext(userId.toUpperCase(), signing.publicKey, nonce)).toThrow(SealError)
+    expect(() => legacyProofPlaintext('', signing.publicKey, nonce)).toThrow(SealError)
   })
 })
 

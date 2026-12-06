@@ -4,28 +4,16 @@
   "identityPublicKey": "R_HRDNFcTzyDnXhR6pqAlecmcPr0eLAvPY2VBeJpBz8",
   "signingPublicKey": "x64W6oKNCrN8GYJx_Yr6oG7Z5S6TGjRxYschIuq2wz8",
   "frame": {
-    "parts": [
-      "ab",
-      "c",
-      ""
-    ],
+    "parts": ["ab", "c", ""],
     "hex": "000000026162000000016300000000"
   },
   "argumentsHash": {
-    "fields": [
-      "a",
-      1,
-      null,
-      "ü"
-    ],
+    "fields": ["a", 1, null, "ü"],
     "hex": "65dfe39bb766e1a1b4789d1d566e568386fc2a9c05e0f1edbd3f03f6943acbc7"
   },
   "stepContext": {
     "op": "enroll",
-    "fields": [
-      "x",
-      2
-    ],
+    "fields": ["x", 2],
     "ctx": "vLIPB4-r56tK4W3v74MCS44KwKgf12rlaY5tAWbHn8o"
   },
   "proof": {
@@ -37,12 +25,7 @@
       "kv": 1
     },
     "nonce": "gCby4DC028Ie8AKzCeoogeYWHDMyjXYLR9MqU8V8EG0",
-    "fields": [
-      "a",
-      1,
-      null,
-      "ü"
-    ],
+    "fields": ["a", 1, null, "ü"],
     "messageHex": "000000127472696f64697469732f76312f70726f6f660000001468747470733a2f2f686f6d652e6578616d706c6500000020303132333435363738396162636465663031323334353637383961626364656600000016414141414141414141414141414141414141414141410000000573657475700000000131000000208026f2e030b4dbc21ef002b309ea2881e6161c33328d760b47d32a53c57c106d0000002065dfe39bb766e1a1b4789d1d566e568386fc2a9c05e0f1edbd3f03f6943acbc7",
     "signature": "dmMLSNoyrqPJZnim4SLZ2j8jo3guvsyKENYqkYqo4gREYLdAso1vURmVPAOXx_A92HwtZejW58xX3JQMZdirAw"
   },
@@ -62,15 +45,17 @@
     "userId": "0123456789abcdef0123456789abcdef",
     "nonce": "gCby4DC028Ie8AKzCeoogeYWHDMyjXYLR9MqU8V8EG0",
     "plaintextHex": "7472696f64697469732f76312f6c65676163792d70726f6f663031323334353637383961626364656630313233343536373839616263646566de6b1e35377dc2c62519aaeaf178185a5257d2066ce0b51adfaa0f59c85562f28026f2e030b4dbc21ef002b309ea2881e6161c33328d760b47d32a53c57c106d",
-    "signingKeyHashHex": "de6b1e35377dc2c62519aaeaf178185a5257d2066ce0b51adfaa0f59c85562f2"
+    "signingKeyHashHex": "de6b1e35377dc2c62519aaeaf178185a5257d2066ce0b51adfaa0f59c85562f2",
+    "betterAuthUserId": "k17a2b3c4d5e6f7g8h9j0kmnpqrstvwx",
+    "betterAuthPlaintextHex": "7472696f64697469732f76312f6c65676163792d70726f6f666537343933356335303461366566663036333664626130623632333432623136de6b1e35377dc2c62519aaeaf178185a5257d2066ce0b51adfaa0f59c85562f28026f2e030b4dbc21ef002b309ea2881e6161c33328d760b47d32a53c57c106d"
   },
   "wraps": {
     "coreAssociatedData": "trioditis/v2/keybackup/https://home.example/0123456789abcdef0123456789abcdef/1/recovery",
     "localAssociatedData": "trioditis/v1/keybackup/0123456789abcdef0123456789abcdef/<kid>/recovery",
     "recoveryKey": "yet39wALH7ikxiEbA-AL__K7s2S-MK63lIZ60O1MJA4",
     "coreRecoveryWrap": {
-      "nonce": "spDtj5-rSmUvAsqitx2SacgHNGOXNtss",
-      "ct": "9VNVRKpJBfJRp1NRhwxyGqpl_6z6te2zQZ2aDMm1c4FOMWGvB_FpIPVsQyFjA11h"
+      "nonce": "S6p2lUPvqplQOazUHnvRgwbQhbAFINHj",
+      "ct": "siu_VZbAdZv4Vo5Tf106XDGtMzbHqeJMpgNV2XwrXpyseP43pj1Ax9mGrQDWgn41"
     }
   },
   "device": {

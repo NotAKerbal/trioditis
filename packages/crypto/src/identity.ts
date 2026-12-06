@@ -127,7 +127,7 @@ export function unlockMessage(
 // this form, which no content key has.
 
 export const LEGACY_PROOF_LABEL = 'trioditis/v1/legacy-proof'
-const USER_ID = /^[0-9a-f]{32}$/
+const HEX_USER_ID = /^[0-9a-f]{32}$/
 /** 25 bytes of label, the 32-character `userId`, the SK hash and the nonce. */
 export const LEGACY_PROOF_BYTES = 25 + 32 + 32 + 32
 
@@ -136,13 +136,23 @@ export function signingKeyHash(signingPublicKey: Uint8Array): Uint8Array {
   return sodium.crypto_generichash(HASH_BYTES, signingPublicKey, null)
 }
 
-/** The plaintext a legacy challenge seals: label ‖ userId (ASCII hex) ‖ SK hash ‖ nonce. */
+/** The plaintext a legacy challenge seals: label ‖ user tag (ASCII hex) ‖ SK hash ‖ nonce. */
+/**
+ * The person as the legacy proof names them: 32 lowercase hex characters. A Core member's
+ * `userId` is that already; a member of Messages' own accounts has a Better Auth id instead,
+ * named by the first 16 bytes of its BLAKE2b-256, in hex.
+ */
+export function legacyUserTag(userId: string): string {
+  if (HEX_USER_ID.test(userId)) return userId
+  if (!userId) throw new SealError('A legacy proof names a person')
+  return sodium.to_hex(sodium.crypto_generichash(32, enc(userId), null).subarray(0, 16))
+}
+
 export function legacyProofPlaintext(userId: string, signingPublicKey: Uint8Array, nonce: Uint8Array): Uint8Array {
-  if (!USER_ID.test(userId)) throw new SealError('A legacy proof names a 32-character user id')
   checkNonce(nonce)
   const out = new Uint8Array(LEGACY_PROOF_BYTES)
   out.set(enc(LEGACY_PROOF_LABEL), 0)
-  out.set(enc(userId), 25)
+  out.set(enc(legacyUserTag(userId)), 25)
   out.set(signingKeyHash(signingPublicKey), 57)
   out.set(nonce, 89)
   return out
