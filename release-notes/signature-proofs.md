@@ -1,0 +1,2 @@
+Security: Proving your key to the server now signs a one-time challenge instead of opening one, so the server can never get anything decrypted by asking for a proof. Your key gets its signing half automatically the next time you unlock it on any device.
+Internal: With a Trioditis household's sign-in (Core identity), Messages sets up your key with a recovery key and no password, and trusted browsers unlock it with no prompt: each keeps an encrypted copy that opens only with a share the server releases to that browser's own signature.

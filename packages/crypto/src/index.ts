@@ -492,6 +492,11 @@ export function openSealedBox(sealed: Uint8Array, keyPair: KeyPair): Uint8Array 
   }
 }
 
+/** An anonymous sealed box to `publicKey` (libsodium `crypto_box_seal`), as the server makes a legacy challenge. */
+export function sealBox(message: Uint8Array, publicKey: Uint8Array): Uint8Array {
+  return sodium.crypto_box_seal(message, publicKey)
+}
+
 export function keyPairFromPrivateKey(privateKey: Uint8Array): KeyPair {
   return { publicKey: sodium.crypto_scalarmult_base(privateKey), privateKey }
 }

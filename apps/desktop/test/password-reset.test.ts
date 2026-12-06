@@ -3,15 +3,19 @@ import {
   generateKeyPair,
   generateRecoveryKey,
   keyId,
+  legacyProofPlaintext,
   newPasswordParams,
-  openSealedBox,
   passwordKey,
   ready,
   seal,
+  sealBox,
+  signingKeyPair,
+  signProof,
   toBase64Url,
   unwrapIdentityKey,
   wrapIdentityKey,
 } from '@trioditis/crypto'
+import { passwordFields } from '@trioditis/backend/proofFields'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { ResetRefused, resetPassword, type ResetInfo, type ResetServer } from '../src/features/auth/password-reset.ts'
 
@@ -35,22 +39,17 @@ function account() {
       passwordParams: { ...newPasswordParams(), opslimit: 4 },
     },
   }
-  // A sealed box to the account's key, as keys.challenge makes one: the content key of an envelope.
-  const challenge = seal(new Uint8Array([1]), [{ publicKey: identity.publicKey }], {
-    kind: 'message',
-    ownerUserId: userId,
-    objectId: 'challenge',
-  }).keys[0]!.sk
+  const nonce = toBase64Url(crypto.getRandomValues(new Uint8Array(32)))
   const sent: Parameters<ResetServer['reset']>[0][] = []
   const server: ResetServer = {
     info: async () => info,
-    challenge: async () => ({ sealed: challenge }),
+    challenge: async () => ({ kind: 'signature', nonce, sid: 'reset/r1', expiresAt: Date.now() + 60_000 }),
     reset: async (args) => {
       sent.push(args)
       return null
     },
   }
-  return { identity, kid, recovery, info, server, sent, challenge }
+  return { identity, kid, recovery, info, server, sent, nonce }
 }
 
 describe('resetting a forgotten password', { timeout: 30_000 }, () => {
@@ -74,7 +73,43 @@ describe('resetting a forgotten password', { timeout: 30_000 }, () => {
       a.identity.publicKey,
     )
     expect(opened.privateKey).toEqual(a.identity.privateKey)
-    expect(args!.proof).toBe(toBase64Url(openSealedBox(fromBase64Url(a.challenge), a.identity)))
+    // The proof is an SK signature over the reset and the new wrap, never anything opened.
+    // (Ed25519 is deterministic: the expected signature is the one SK makes over that message.)
+    const context = { iss: 'local', userId: 'u1', sid: 'reset/r1', op: 'reset', kv: 1 }
+    const signing = signingKeyPair(a.identity.privateKey)
+    expect(args!.proof).toEqual({
+      nonce: a.nonce,
+      signature: signProof(signing, context, fromBase64Url(a.nonce), passwordFields(args!.newWrap!)),
+    })
+  })
+
+  it('answers a legacy challenge only when it has the legacy form: a sealed content key reveals nothing', async () => {
+    const a = account()
+    const signing = signingKeyPair(a.identity.privateKey)
+    // A hostile server hands over a message's sealed content key as the challenge.
+    const envelope = seal(new Uint8Array([1]), [{ publicKey: a.identity.publicKey }], {
+      kind: 'message',
+      ownerUserId: 'u1',
+      objectId: 'm1',
+    })
+    const hostile = {
+      ...a.server,
+      challenge: async () => ({ kind: 'legacy' as const, sealed: envelope.keys[0]!.sk, expiresAt: 0 }),
+    }
+    await expect(
+      resetPassword(hostile, 't', { recoveryKey: a.recovery.text, newPassword: 'new password!!' }, derive),
+    ).rejects.toThrow()
+    expect(a.sent).toEqual([])
+    // A real legacy challenge is answered with its plaintext and SK's signature over it.
+    const plaintext = legacyProofPlaintext('u1', signing.publicKey, crypto.getRandomValues(new Uint8Array(32)))
+    const sealed = toBase64Url(sealBox(plaintext, a.identity.publicKey))
+    const legacy = { ...a.server, challenge: async () => ({ kind: 'legacy' as const, sealed, expiresAt: 0 }) }
+    await resetPassword(legacy, 't', { recoveryKey: a.recovery.text, newPassword: 'new password!!' }, derive)
+    expect(a.sent[0]!.legacy).toMatchObject({
+      signingPublicKey: toBase64Url(signing.publicKey),
+      plaintext: toBase64Url(plaintext),
+    })
+    expect(a.sent[0]!.proof).toBeUndefined()
   })
 
   it('sends nothing for a recovery key that isn’t this account’s, or isn’t one at all', async () => {

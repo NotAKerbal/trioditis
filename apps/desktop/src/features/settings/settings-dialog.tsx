@@ -55,6 +55,7 @@ import {
 } from '~/lib/passkeys.ts'
 import { setPref, usePrefs } from '~/lib/prefs.ts'
 import { proveKey } from '~/lib/proof.ts'
+import { backupFields, passwordFields, removePasskeyFields } from '@trioditis/backend/proofFields'
 import { useSession } from '~/lib/session.tsx'
 import { Accounts } from './accounts-section.tsx'
 import { Agents } from './agents-section.tsx'
@@ -450,11 +451,10 @@ function Keys() {
       // Open it again from the text the person saved, as makeKeySetup does: the server can't
       // check a wrap, and one that doesn't open would leave them without a recovery key.
       unwrapIdentityKey(wrap, decodeRecoveryKey(recovery.text), context, session.keyPair.publicKey)
+      const args = { kind: 'recovery' as const, ...wrap, expectedRevision: revisionOf('recovery') }
       await putBackup({
-        kind: 'recovery',
-        ...wrap,
-        proof: await proveKey(session.keyPair, session.sessionId),
-        expectedRevision: revisionOf('recovery'),
+        ...args,
+        proof: await proveKey(session.keyPair, session, 'backup', backupFields(args)),
         sessionId: session.sessionId,
       })
       toast('Your new recovery key is saved. The old one no longer works.')
@@ -498,12 +498,13 @@ function Keys() {
       unwrapIdentityKey(wrap, wrappingKey, context, session.keyPair.publicKey)
       const newWrap = { ...wrap, params }
       // It returns the backup's new revision; keys.identity brings it here as well.
+      const expectedRevision = revisionOf('password')
       await changePasswordAction({
         currentAuthPassword,
         newAuthPassword,
         newWrap,
-        proof: await proveKey(session.keyPair, session.sessionId),
-        expectedRevision: revisionOf('password'),
+        proof: await proveKey(session.keyPair, session, 'password', passwordFields({ ...newWrap, expectedRevision })),
+        expectedRevision,
         sessionId: session.sessionId,
       })
       toast('Password changed.')
@@ -677,11 +678,11 @@ function Passkeys({ backups }: { backups: PasskeyBackup[] | undefined }) {
   /** Wraps the key with a passkey's PRF output and stores it as that passkey's backup. */
   async function saveBackup(prf: PrfResult) {
     const backup = await passkeyBackup(session.userId, session.kid, session.keyPair, prf)
+    // Replacing names the revision it replaces, 0 for a new one (client-api.md, Keys).
+    const args = { ...backup, expectedRevision: backupOf.get(prf.credentialId)?.revision ?? 0 }
     await putBackup({
-      ...backup,
-      proof: await proveKey(session.keyPair, session.sessionId),
-      // Replacing names the revision it replaces, 0 for a new one (client-api.md, Keys).
-      expectedRevision: backupOf.get(prf.credentialId)?.revision ?? 0,
+      ...args,
+      proof: await proveKey(session.keyPair, session, 'backup', backupFields(args)),
       sessionId: session.sessionId,
     })
   }
@@ -746,7 +747,7 @@ function Passkeys({ backups }: { backups: PasskeyBackup[] | undefined }) {
     try {
       await removePasskey({
         credentialId,
-        proof: await proveKey(session.keyPair, session.sessionId),
+        proof: await proveKey(session.keyPair, session, 'backup', removePasskeyFields('removePasskey', credentialId)),
         sessionId: session.sessionId,
       })
       toast('Passkey removed.')

@@ -20,7 +20,7 @@ function resetServer(): ResetServer {
   const http = new ConvexHttpClient(config.convexUrl)
   return {
     info: (token) => http.query(api.account.resetInfo, { token }),
-    challenge: (token) => http.mutation(api.account.resetChallenge, { token }),
+    challenge: (token, signingPublicKey) => http.mutation(api.account.resetChallenge, { token, signingPublicKey }),
     reset: (args) => http.action(api.account.resetPassword, args),
   }
 }

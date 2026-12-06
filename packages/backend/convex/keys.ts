@@ -58,7 +58,6 @@ export const MIN_OPSLIMIT = 3
 export const MIN_MEMLIMIT = 64 * 1024 * 1024
 const MAX_OPSLIMIT = 10
 const MAX_MEMLIMIT = 1024 * 1024 * 1024
-const CHALLENGE_TTL_MS = 5 * 60 * 1000
 /** Passkey backups a person may have, so their backups always fit in one small read. */
 export const MAX_PASSKEY_BACKUPS = 10
 /** A passkey backup's PRF salt: 32 bytes, as WebAuthn's PRF extension takes them. */
@@ -280,9 +279,12 @@ export const MAX_DEVICES = 20
 function checkDevice(device: { deviceId: string; sigPublicKey: string; label: string }) {
   if (!DEVICE_ID.test(device.deviceId) || decodedLength(device.deviceId) !== 16) refuseProof('deviceId')
   if (!isDeviceKey(device.sigPublicKey)) refuseProof('sigPublicKey')
-  if (device.label.length === 0 || device.label.length > 64 || /[\u0000-\u001f\u007f]/.test(device.label)) {
-    refuseProof('label')
+  let printable = true
+  for (let i = 0; i < device.label.length; i++) {
+    const code = device.label.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) printable = false
   }
+  if (device.label.length === 0 || device.label.length > 64 || !printable) refuseProof('label')
 }
 
 /**

@@ -50,7 +50,8 @@ import {
   takePrf,
   type PrfResult,
 } from '~/lib/passkeys.ts'
-import { proveKey } from '~/lib/proof.ts'
+import { proveKey, upgradeSigningKey } from '~/lib/proof.ts'
+import { setupFields } from '@trioditis/backend/proofFields'
 import { SessionContext, type Session } from '~/lib/session.tsx'
 import { errorMessage, sessionChanged } from '~/lib/errors.ts'
 import { AuthCard, Field, FormError } from './auth-card.tsx'
@@ -685,10 +686,10 @@ function KeySetup({
       setError(message)
       setBusy(false)
     }
-    // Taken now, not when the recovery key was shown: a proof expires after five minutes.
-    let proof: string
+    // Taken now, not when the recovery key was shown: a proof expires after two minutes.
+    let proof: { nonce: string; signature: string }
     try {
-      proof = await proveKey(job.keyPair, sessionId)
+      proof = await proveKey(job.keyPair, { userId, sessionId }, 'setup', setupFields(job.setup.args))
     } catch (e) {
       // This page's session isn't the browser's any more: start again as whoever's signed in.
       if (sessionChanged(e)) return window.location.reload()
@@ -1024,6 +1025,9 @@ function Unlock({
       )
     }
     if (isLeaving()) return
+    // A key from before signing keys gets its SK now, by the last legacy proof. Best effort: a
+    // failure here costs nothing, since every later proof tries again first (lib/proof.ts).
+    await upgradeSigningKey(keyPair, { userId, sessionId }).catch(() => {})
     onDone()
   }
 

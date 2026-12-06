@@ -71,13 +71,16 @@ Per-IP limits activate whenever Caddy (or a trusted proxy) sets `X-Trioditis-Cli
 
 ## Identity keys & backups
 
-`api.keys.identity` returns `{ state, publicKey, kid, backups }`:
+`api.keys.identity` returns `{ state, publicKey, kid, signingPublicKey, kv, backups }`. An identity is
+an X25519 key (IK), which decrypts, and an Ed25519 signing key (SK) derived from it
+(`signingKeyPair`), which only signs; every wrap of IK carries both. `kv` is the identity version
+its wraps and devices are bound to.
 
-| `state`       | Meaning                                               | Client action                                                                                 |
-| ------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `none`        | No identity key exists yet                            | Run first-device setup                                                                        |
-| `needsBackup` | Key exists without both password and recovery backups | Finish backup creation on a device holding the key (network linking is blocked until `ready`) |
-| `ready`       | Key and both backups exist                            | Unlock with password or recovery key on new devices                                           |
+| `state`       | Meaning                                                     | Client action                                                                                 |
+| ------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `none`        | No identity key exists yet                                  | Run first-device setup                                                                        |
+| `needsBackup` | Key exists without both password and recovery backups       | Finish backup creation on a device holding the key (network linking is blocked until `ready`) |
+| `ready`       | Key and both backups exist (core mode: the recovery backup) | Unlock with password or recovery key on new devices                                           |
 
 ### First-device setup
 
@@ -86,13 +89,49 @@ const identity = generateKeyPair()
 const { args, recoveryText } = makeKeySetup(identity.privateKey, pw, userId)
 // Show recoveryText once and require user confirmation before proceeding.
 
-const { sealed } = await convex.mutation(api.keys.challenge, {
-  publicKey: args.publicKey,
-  sessionId,
-})
-const proof = toBase64Url(openSealedBox(fromBase64Url(sealed), identity))
-await convex.mutation(api.keys.setup, { ...args, proof, sessionId })
+const { nonce } = await convex.mutation(api.keys.challenge, { op: 'setup', sessionId })
+const signature = signProof(
+  signingKeyPair(identity.privateKey),
+  { iss: LOCAL_ISSUER, userId, sid: sessionId, op: 'setup', kv: 1 },
+  fromBase64Url(nonce),
+  setupFields(args), // from @trioditis/backend/proofFields
+)
+await convex.mutation(api.keys.setup, { ...args, proof: { nonce, signature }, sessionId })
 ```
+
+### Proving the device has the key
+
+Setting the key up and changing a backup need a proof of possession: an SK signature over a
+framed message (`proofMessage`: purpose, deployment, person, session, operation, identity
+version, a single-use server nonce, and the hash of the operation's own arguments in a fixed
+order, `@trioditis/backend/proofFields`). `keys.challenge({ op })` gives the nonce: 32 random
+bytes, valid two minutes, used once by the operation's own mutation, and bound to the session
+(in core mode the exact lease version, generation and epoch). The identity key never opens
+anything the server chose, so a proof can't be turned into a decryption: the old proof (open a
+sealed challenge and return it) would have opened a message's content key for a server that sent
+one. Formats and fixed vectors: `packages/crypto/src/identity.ts`,
+`packages/crypto/testdata/identity-vectors.json`.
+
+A key set up before signing keys gets its SK once, at its next unlock, by the last legacy proof:
+`keys.legacyChallenge({ signingPublicKey })` seals a plaintext of one exact form (a 25-byte label,
+the person as 32 hex characters, the SK hash, a nonce) to IK; `openLegacyProof` answers only if
+the plaintext has exactly that form, with SK's signature over it, and `keys.addSigningKey`
+commits SK and uses the challenge up in one transaction. `keys.setup` never names an SK for an
+existing key. A reset link (`account.resetChallenge`) does the same for such a key.
+
+### Core mode (signed in by Trioditis Core)
+
+With `TRIODITIS_IDENTITY=core` (the v2 repository's ADR 0016), `keys.setup` takes the recovery
+wrap and no password wrap (`makeCoreKeySetup`; wraps bind the issuer, person and `kv`), a `setup`
+step token for exactly its arguments from a Core sign-in in the last 10 minutes, and optionally
+`device` (this browser, "Trust this device"), enrolled in the same transaction; `ready` needs
+only the recovery wrap. Trusted devices (`devices.*`) keep their copy of the identity under a
+non-extractable key and a key derived from a per-device server share, which
+`devices.unlock({ deviceId, nonce, signature, stepToken })` releases only to the device's own
+`K_sig` (ECDSA P-256) signature over `unlockMessage`, with a fresh `devices.challenge` and an
+`unlock` step token. `devices.enroll` (an SK proof), `devices.list` and `devices.revoke` (an SK
+proof) act on the caller's own devices only. Password and passkey backups wait for their phases
+in core mode.
 
 ### Unlocking on a new device
 
@@ -110,7 +149,7 @@ For recovery-key unlock, decode the user's text with `decodeRecoveryKey(text)` (
 
 ### Session-bound writes
 
-Sensitive mutations (`keys.challenge`, `keys.setup`, `keys.putBackup`, `keys.removePasskeyBackup`, `account.changePassword`, `logins.start`, `labels.create`, `demo.seedForMe`, `preferences.set`, `members.invite`, `mcp.authorize`) accept `sessionId` from `members.me`. If another tab switches accounts, the server rejects the call with `{ code: 'sessionChanged', message: 'This page’s session has changed. Reload the page.' }` before writing anything.
+Sensitive mutations (`keys.challenge`, `keys.setup`, `keys.putBackup`, `keys.removePasskeyBackup`, `keys.legacyChallenge`, `keys.addSigningKey`, `account.changePassword`, `logins.start`, `labels.create`, `demo.seedForMe`, `preferences.set`, `members.invite`, `mcp.authorize`) accept `sessionId` from `members.me`. If another tab switches accounts, the server rejects the call with `{ code: 'sessionChanged', message: 'This page’s session has changed. Reload the page.' }` before writing anything.
 
 Passkey registration binds via the `x-trioditis-session-id` header (`409` on mismatch, without clearing cookies).
 

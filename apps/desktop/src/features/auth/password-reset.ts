@@ -1,10 +1,14 @@
+import { passwordFields } from '@trioditis/backend/proofFields'
 import {
   decodeRecoveryKey,
   fromBase64Url,
+  LOCAL_ISSUER,
   newPasswordParams,
-  openSealedBox,
+  openLegacyProof,
   passwordKey,
   ready,
+  signingKeyPair,
+  signProof,
   toBase64Url,
   unwrapIdentityKey,
   wrapIdentityKey,
@@ -26,12 +30,19 @@ export interface ResetInfo {
 /** The server calls a reset makes, signed out (account.ts). */
 export interface ResetServer {
   info(token: string): Promise<ResetInfo | null>
-  challenge(token: string): Promise<{ sealed: string }>
+  challenge(
+    token: string,
+    signingPublicKey: string,
+  ): Promise<
+    | { kind: 'signature'; nonce: string; sid: string; expiresAt: number }
+    | { kind: 'legacy'; sealed: string; expiresAt: number }
+  >
   reset(args: {
     token: string
     newAuthPassword: string
     newWrap?: { nonce: string; ct: string; params: PasswordParams }
-    proof?: string
+    proof?: { nonce: string; signature: string }
+    legacy?: { signingPublicKey: string; plaintext: string; signature: string }
   }): Promise<null>
 }
 
@@ -91,8 +102,23 @@ export async function resetPassword(
   const wrap = wrapIdentityKey(keyPair.privateKey, wrappingKey, { ...context, kind: 'password' })
   // Opened again before it's sent: the server can't check a wrap.
   unwrapIdentityKey(wrap, wrappingKey, { ...context, kind: 'password' }, keyPair.publicKey)
-  const { sealed } = await server.challenge(token)
-  const proof = toBase64Url(openSealedBox(fromBase64Url(sealed), keyPair))
-  await server.reset({ token, newAuthPassword, newWrap: { ...wrap, params }, proof })
+  // Proves the key: an SK signature over the new wrap, or, for a key from before signing keys,
+  // the last legacy proof, which adds SK in the same reset (client-api.md, Proving the device
+  // has the key).
+  const newWrap = { ...wrap, params }
+  const signing = signingKeyPair(keyPair.privateKey)
+  const signingPublicKey = toBase64Url(signing.publicKey)
+  const challenge = await server.challenge(token, signingPublicKey)
+  if (challenge.kind === 'legacy') {
+    const legacy = {
+      signingPublicKey,
+      ...openLegacyProof(fromBase64Url(challenge.sealed), keyPair, info.userId, signing),
+    }
+    await server.reset({ token, newAuthPassword, newWrap, legacy })
+    return info.email
+  }
+  const proofContext = { iss: LOCAL_ISSUER, userId: info.userId, sid: challenge.sid, op: 'reset', kv: 1 }
+  const signature = signProof(signing, proofContext, fromBase64Url(challenge.nonce), passwordFields(newWrap))
+  await server.reset({ token, newAuthPassword, newWrap, proof: { nonce: challenge.nonce, signature } })
   return info.email
 }

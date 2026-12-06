@@ -57,13 +57,11 @@ const PROVE = Symbol('prove')
  * signed over that call's own arguments (see `proving`). For a proof made once and reused, use
  * `proofFor`.
  */
-// oxlint-disable-next-line no-explicit-any
 function proofFrom(_as: As, identity: KeyPair): any {
   return { [PROVE]: identity }
 }
 
 /** The operation and arguments a proof for the function `name` covers. */
-// oxlint-disable-next-line no-explicit-any
 function proofOf(name: string, args: any): [string, Fields] {
   switch (name) {
     case 'keys:setup':
@@ -85,7 +83,6 @@ function proofOf(name: string, args: any): [string, Fields] {
 
 /** The caller, making each `proofFrom` proof as its call is sent. */
 function proving(as: As): As {
-  // oxlint-disable-next-line no-explicit-any
   const withProof = async (ref: any, args: any) => {
     const identity = args?.proof?.[PROVE] as KeyPair | undefined
     if (!identity) return args
@@ -95,7 +92,6 @@ function proving(as: As): As {
   return new Proxy(as, {
     get(target, prop, receiver) {
       if (prop === 'mutation' || prop === 'action') {
-        // oxlint-disable-next-line no-explicit-any
         return async (ref: any, args: any) => (target as any)[prop](ref, await withProof(ref, args))
       }
       return Reflect.get(target, prop, receiver)
