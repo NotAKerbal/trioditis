@@ -155,6 +155,16 @@ describe('coreIdentity.claim', () => {
   })
 })
 
+/** `account.changePassword`'s arguments, none of them valid: only how far the call gets matters. */
+const actionArgs = {
+  currentAuthPassword: 'x',
+  newAuthPassword: 'y',
+  newWrap: { nonce: 'n', ct: 'c', params: { alg: 'argon2id13' as const, salt: 's', opslimit: 1, memlimit: 1 } },
+  proof: 'p',
+  expectedRevision: 0,
+}
+const signedOut = /signed out/
+
 describe('the bearer binding', () => {
   it('lets only a token claim verified reach anything, even with a live lease’s sub and sid', async () => {
     const t = setup()
@@ -175,6 +185,8 @@ describe('the bearer binding', () => {
       expect(await as.query(api.coreIdentity.viewer, {}), name).toMatchObject({ state: 'signed-out' })
       expect(await as.query(api.members.me, {}), name).toBeNull()
       await expect(as.mutation(api.preferences.set, { sidebarLayout: 'simple' }), name).rejects.toThrow()
+      // A public action: refused as signed out, before anything it does.
+      await expect(as.action(api.account.changePassword, actionArgs), name).rejects.toThrow(signedOut)
     }
     // A trailing-slash issuer finds no lease under its issuer.
     const slash = await mint(keys, { person: sam.who, claims: { iss: `${ISSUER}/` } })
@@ -184,6 +196,14 @@ describe('the bearer binding', () => {
     })
     // The lease's own token still works.
     expect(await sam.as.query(api.members.me, {})).not.toBeNull()
+    // It gets past the action's sign-in check and fails further on (the wrap isn't one), so the
+    // refusal above is the binding's.
+    const own = await sam.as.action(api.account.changePassword, actionArgs).then(
+      () => 'accepted',
+      (error: unknown) => String(error),
+    )
+    expect(own).not.toBe('accepted')
+    expect(own).not.toMatch(signedOut)
   })
 
   it('answers Messages’ own sessions with no one in Core mode', async () => {
