@@ -11,14 +11,20 @@ import {
   frame,
   fromBase64Url,
   generateKeyPair,
+  historyAssociatedData,
+  historyKey,
   keyPairFromPrivateKey,
   legacyProofPlaintext,
   makeCoreKeySetup,
   makeKeySetup,
   openLegacyProof,
+  openPrivateKey,
   proofMessage,
   ready,
+  rotationAssociatedData,
+  rotationKey,
   seal,
+  sealPrivateKey,
   signingKeyPair,
   signProof,
   stepContext,
@@ -211,5 +217,57 @@ describe('setup and wraps', () => {
     const identity = generateKeyPair()
     const made = makeKeySetup(identity.privateKey, 'pw', 'a'.repeat(32))
     expect(made.args.signingPublicKey).toBe(toBase64Url(signingKeyPair(identity.privateKey).publicKey))
+  })
+})
+
+describe('rotation and history (slice 1c)', () => {
+  it('derives the rotation and history keys and associated data byte for byte', () => {
+    const { rotation, history } = vectors
+    const oldPrivate = fromBase64Url(vectors.identityPrivateKey)
+    expect(hex(rotationKey(oldPrivate, fromBase64Url(rotation.salt), rotation.context))).toBe(rotation.keyHex)
+    expect(sodium.to_string(rotationAssociatedData(rotation.context))).toBe(rotation.associatedData)
+    expect(hex(historyKey(fromBase64Url(rotation.newIdentityPrivateKey), history.context))).toBe(history.keyHex)
+    expect(sodium.to_string(historyAssociatedData(history.context))).toBe(history.associatedData)
+  })
+
+  it('gives a remaining device the new identity only with the old identity and R, for that rotation', () => {
+    const { rotation } = vectors
+    const oldPrivate = fromBase64Url(vectors.identityPrivateKey)
+    const newPrivate = fromBase64Url(rotation.newIdentityPrivateKey)
+    const newPublic = fromBase64Url(rotation.newIdentityPublicKey)
+    const salt = fromBase64Url(rotation.salt)
+    const ad = rotationAssociatedData(rotation.context)
+    const wrap = sealPrivateKey(newPrivate, rotationKey(oldPrivate, salt, rotation.context), ad)
+    expect(toBase64Url(openPrivateKey(wrap, rotationKey(oldPrivate, salt, rotation.context), ad, newPublic))).toBe(
+      rotation.newIdentityPrivateKey,
+    )
+    // Without R (another salt), with another old identity, or for another rotation: nothing.
+    const otherSalt = sodium.randombytes_buf(32)
+    const otherOld = generateKeyPair().privateKey
+    expect(() => openPrivateKey(wrap, rotationKey(oldPrivate, otherSalt, rotation.context), ad, newPublic)).toThrow(
+      SealError,
+    )
+    expect(() => openPrivateKey(wrap, rotationKey(otherOld, salt, rotation.context), ad, newPublic)).toThrow(SealError)
+    const next = { ...rotation.context, from: 2, to: 3 }
+    expect(() =>
+      openPrivateKey(wrap, rotationKey(oldPrivate, salt, next), rotationAssociatedData(next), newPublic),
+    ).toThrow(SealError)
+    expect(() => rotationKey(oldPrivate, salt.subarray(0, 31), rotation.context)).toThrow(SealError)
+  })
+
+  it('opens an older identity from the newer one, never the other way', () => {
+    const { rotation, history } = vectors
+    const oldPrivate = fromBase64Url(vectors.identityPrivateKey)
+    const newPrivate = fromBase64Url(rotation.newIdentityPrivateKey)
+    const ad = historyAssociatedData(history.context)
+    const wrap = sealPrivateKey(oldPrivate, historyKey(newPrivate, history.context), ad)
+    expect(
+      toBase64Url(
+        openPrivateKey(wrap, historyKey(newPrivate, history.context), ad, fromBase64Url(vectors.identityPublicKey)),
+      ),
+    ).toBe(vectors.identityPrivateKey)
+    expect(() =>
+      openPrivateKey(wrap, historyKey(oldPrivate, history.context), ad, fromBase64Url(vectors.identityPublicKey)),
+    ).toThrow(SealError)
   })
 })

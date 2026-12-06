@@ -68,5 +68,28 @@
     "share": "lE8XSuTQAwWlTU9ngoAdbpJHMmD4b__XBcLZGnIjQnU",
     "associatedData": "trioditis/v1/device/https://home.example/0123456789abcdef0123456789abcdef/ZGV2aWNlLWlkLTAxMjM0NQ/1",
     "wrappingKeyHex": "758bc3443f24082e08a01e2f2800191671ba93263fc66cac763df1e1f074c10e"
+  },
+  "rotation": {
+    "context": {
+      "iss": "https://home.example",
+      "userId": "0123456789abcdef0123456789abcdef",
+      "from": 1,
+      "to": 2
+    },
+    "newIdentityPrivateKey": "NI0h4CYC7hEH_2vGy2bFnAASNxkIxxI6et4WySHD9AE",
+    "newIdentityPublicKey": "WKwwy5wPAwlCrisoakXTOk5vy_8xGvJ1G6wH5RgioQQ",
+    "salt": "M9v5puVEk3COYZ8JSGxIR4O49Sb35HA-xbe_6aBriy0",
+    "associatedData": "trioditis/v1/rotation/https://home.example/0123456789abcdef0123456789abcdef/1/2",
+    "keyHex": "9731d650fb61788d7c2995c729f60043908cc77fd4d0a6fbd61bde0463024d80"
+  },
+  "history": {
+    "context": {
+      "iss": "https://home.example",
+      "userId": "0123456789abcdef0123456789abcdef",
+      "kv": 1,
+      "by": 2
+    },
+    "associatedData": "trioditis/v1/history/https://home.example/0123456789abcdef0123456789abcdef/1/2",
+    "keyHex": "c734db3ef15986de6b654cfffb93ec63ab93216395afa4797da9ce9070185c92"
   }
 }

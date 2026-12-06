@@ -12,10 +12,14 @@ import {
   deviceAssociatedData,
   deviceWrappingKey,
   frame,
+  historyAssociatedData,
+  historyKey,
   keyPairFromPrivateKey,
   legacyProofPlaintext,
   proofMessage,
   ready,
+  rotationAssociatedData,
+  rotationKey,
   signingKeyPair,
   signProof,
   stepContext,
@@ -41,6 +45,10 @@ const share = seeded('share')
 const deviceId = 'ZGV2aWNlLWlkLTAxMjM0NQ'
 const recovery = seeded('recovery')
 const wrapContext = { iss: context.iss, userId, kv: 1, kind: 'recovery' } as const
+const rotated = seeded('rotated identity')
+const salt = seeded('rotation salt')
+const rotation = { iss: context.iss, userId, from: 1, to: 2 }
+const history = { iss: context.iss, userId, kv: 1, by: 2 }
 
 const vectors = {
   comment:
@@ -84,6 +92,19 @@ const vectors = {
     share: toBase64Url(share),
     associatedData: sodium.to_string(deviceAssociatedData({ iss: context.iss, userId, deviceId, kv: 1 })),
     wrappingKeyHex: hex(deviceWrappingKey(share, deviceId)),
+  },
+  rotation: {
+    context: rotation,
+    newIdentityPrivateKey: toBase64Url(rotated),
+    newIdentityPublicKey: toBase64Url(keyPairFromPrivateKey(rotated).publicKey),
+    salt: toBase64Url(salt),
+    associatedData: sodium.to_string(rotationAssociatedData(rotation)),
+    keyHex: hex(rotationKey(identityPrivate, salt, rotation)),
+  },
+  history: {
+    context: history,
+    associatedData: sodium.to_string(historyAssociatedData(history)),
+    keyHex: hex(historyKey(rotated, history)),
   },
 }
 

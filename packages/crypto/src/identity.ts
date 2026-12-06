@@ -202,3 +202,97 @@ export function deviceWrappingKey(share: Uint8Array, deviceId: string): Uint8Arr
   if (share.length !== 32) throw new SealError('A device share is 32 bytes')
   return sodium.crypto_generichash(32, enc(`trioditis/v1/device-wrap/${deviceId}`), share)
 }
+
+// Rotation (ADR 0016 §3, Revoking a device; slice 1c): a new identity, version kv + 1. The server
+// keeps two wraps of it, neither of which it can open:
+//
+// - for the person's remaining devices, the new identity under a key derived from the OLD
+//   identity's private key and a 32-byte salt R the server holds and releases only with an active
+//   device's share (`devices.unlock`). A remaining device opens its copy, derives the key and takes
+//   the new identity; a revoked or lost device that kept the old identity gets no R.
+// - for the history, the OLD identity under a key derived from the NEW one, so whoever holds the
+//   newest identity can open every older one (messages sealed to them stay readable), and holding
+//   an old identity opens nothing newer.
+//
+// Both keys are keyed BLAKE2b-256 over a frame naming the deployment, the person and the
+// versions, with their own labels; both wraps are XChaCha20-Poly1305 with associated data naming
+// the same.
+
+export interface RotationContext {
+  iss: string
+  userId: string
+  from: number
+  to: number
+}
+
+export function rotationAssociatedData({ iss, userId, from, to }: RotationContext): Uint8Array {
+  return enc(`trioditis/v1/rotation/${iss}/${userId}/${from}/${to}`)
+}
+
+/** The key the old identity and R give for a rotation's wrap of the new identity. Zero it after use. */
+export function rotationKey(oldPrivateKey: Uint8Array, salt: Uint8Array, c: RotationContext): Uint8Array {
+  if (oldPrivateKey.length !== 32) throw new SealError('An identity key is 32 bytes')
+  if (salt.length !== 32) throw new SealError('A rotation salt is 32 bytes')
+  return sodium.crypto_generichash(
+    HASH_BYTES,
+    frame(['trioditis/v1/rotation', c.iss, c.userId, String(c.from), String(c.to), salt]),
+    oldPrivateKey,
+  )
+}
+
+export interface HistoryContext {
+  iss: string
+  userId: string
+  /** The older identity's version, the one wrapped. */
+  kv: number
+  /** The newer identity's version, whose key wraps it. */
+  by: number
+}
+
+export function historyAssociatedData({ iss, userId, kv, by }: HistoryContext): Uint8Array {
+  return enc(`trioditis/v1/history/${iss}/${userId}/${kv}/${by}`)
+}
+
+/** The key a newer identity gives for its wrap of an older one. Zero it after use. */
+export function historyKey(newerPrivateKey: Uint8Array, c: HistoryContext): Uint8Array {
+  if (newerPrivateKey.length !== 32) throw new SealError('An identity key is 32 bytes')
+  return sodium.crypto_generichash(
+    HASH_BYTES,
+    frame(['trioditis/v1/history', c.iss, c.userId, String(c.kv), String(c.by)]),
+    newerPrivateKey,
+  )
+}
+
+export interface KeyWrap {
+  nonce: string
+  ct: string
+}
+
+/** XChaCha20-Poly1305 of a 32-byte private key under `key`, with `ad`. */
+export function sealPrivateKey(privateKey: Uint8Array, key: Uint8Array, ad: Uint8Array): KeyWrap {
+  if (key.length !== 32 || privateKey.length !== 32) throw new SealError('Keys are 32 bytes')
+  const nonce = sodium.randombytes_buf(24)
+  const ct = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(privateKey, ad, null, nonce, key)
+  return { nonce: toBase64Url(nonce), ct: toBase64Url(ct) }
+}
+
+/** Opens `sealPrivateKey`'s wrap and checks it holds the X25519 key with `publicKey`; throws otherwise. */
+export function openPrivateKey(wrap: KeyWrap, key: Uint8Array, ad: Uint8Array, publicKey: Uint8Array): Uint8Array {
+  let privateKey: Uint8Array
+  try {
+    privateKey = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
+      null,
+      sodium.from_base64(wrap.ct, sodium.base64_variants.URLSAFE_NO_PADDING),
+      ad,
+      sodium.from_base64(wrap.nonce, sodium.base64_variants.URLSAFE_NO_PADDING),
+      key,
+    )
+  } catch {
+    throw new SealError('That wrap doesn’t open with this key')
+  }
+  if (!sodium.memcmp(sodium.crypto_scalarmult_base(privateKey), publicKey)) {
+    sodium.memzero(privateKey)
+    throw new SealError('The wrap holds a different key')
+  }
+  return privateKey
+}
