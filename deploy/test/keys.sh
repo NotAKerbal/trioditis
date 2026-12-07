@@ -19,23 +19,23 @@ docker image inspect "$node_image" >/dev/null 2>&1 || docker pull -q "$node_imag
 # Three real pairs: the server's two, and one from elsewhere.
 docker run --rm --network none --log-driver none "$node_image" node -e "
   const { generateKeyPairSync } = require('node:crypto')
-  for (const name of ['BRIDGE', 'AGENT_ACCESS', 'OTHER']) {
-    const { publicKey, privateKey } = generateKeyPairSync('x25519')
+  for (const [name, type] of [['BRIDGE', 'x25519'], ['AGENT_ACCESS', 'x25519'], ['OTHER', 'x25519'], ['BRIDGE_SIGNING', 'ed25519'], ['OTHER_SIGNING', 'ed25519']]) {
+    const { publicKey, privateKey } = generateKeyPairSync(type)
     console.log(name + '_PUBLIC_KEY=' + publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('base64url'))
     console.log(name + '_PRIVATE_KEY=' + privateKey.export({ format: 'der', type: 'pkcs8' }).subarray(-32).toString('base64url'))
   }" >"$root/pairs"
-grep -vE '^(BRIDGE|AGENT_ACCESS)_(PUBLIC|PRIVATE)_KEY=' "$env_file" >"$root/env"
-grep -E '^(BRIDGE|AGENT_ACCESS)_' "$root/pairs" >>"$root/env"
+grep -vE '^(BRIDGE|AGENT_ACCESS|BRIDGE_SIGNING)_(PUBLIC|PRIVATE)_KEY=' "$env_file" >"$root/env"
+grep -E '^(BRIDGE|AGENT_ACCESS|BRIDGE_SIGNING)_' "$root/pairs" >>"$root/env"
 cp "$root/env" "$env_file"
 key() { sed -n "s/^$1=//p" "$root/pairs"; }
-no_key_in() { ! grep -qF -e "$(key BRIDGE_PRIVATE_KEY)" -e "$(key AGENT_ACCESS_PRIVATE_KEY)" -e "$(key OTHER_PRIVATE_KEY)" "$1"; }
+no_key_in() { ! grep -qF -e "$(key BRIDGE_PRIVATE_KEY)" -e "$(key AGENT_ACCESS_PRIVATE_KEY)" -e "$(key OTHER_PRIVATE_KEY)" -e "$(key BRIDGE_SIGNING_PRIVATE_KEY)" "$1"; }
 
 trioditis keys export "$backups/keys" >"$root/out" 2>&1 && status=0 || status=$?
 [ "$status" = 0 ] && [ "$(stat -c %a "$backups/keys")" = 600 ] &&
-  [ "$(grep -cE '^(BRIDGE|AGENT_ACCESS)_(PUBLIC|PRIVATE)_KEY=.' "$backups/keys")" = 4 ] &&
+  [ "$(grep -cE '^(BRIDGE|AGENT_ACCESS|BRIDGE_SIGNING)_(PUBLIC|PRIVATE)_KEY=.' "$backups/keys")" = 6 ] &&
   grep -qx "BACKUP_KEY=$(private_value BACKUP_KEY)" "$backups/keys" &&
-  check ok "export writes the four keys and the backup key to a new 0600 file" ||
-  check fail "export writes the four keys and the backup key to a new 0600 file"
+  check ok "export writes the six keys (BSK's too) and the backup key to a new 0600 file" ||
+  check fail "export writes the six keys (BSK's too) and the backup key to a new 0600 file"
 no_key_in "$root/out" && ! grep -qF "$(private_value BACKUP_KEY)" "$root/out" && check ok "export prints no key" || check fail "export prints no key"
 
 echo keep >"$backups/taken"
@@ -48,7 +48,7 @@ trioditis keys export "$root/deploy/keys" >"$root/out" 2>&1 && status=0 || statu
 # As after a lost server: deploy/.env is a backup's secrets.env, without the private keys or
 # the backup key.
 backup_key=$(private_value BACKUP_KEY)
-grep -vE '^(BRIDGE_PRIVATE_KEY|AGENT_ACCESS_PRIVATE_KEY|BACKUP_KEY)=' "$env_file" >"$root/secrets.env"
+grep -vE '^(BRIDGE_PRIVATE_KEY|AGENT_ACCESS_PRIVATE_KEY|BACKUP_KEY|BRIDGE_SIGNING_PRIVATE_KEY)=' "$env_file" >"$root/secrets.env"
 cp "$root/secrets.env" "$env_file"
 # A pair from another server: the same file, another bridge public key.
 sed 's/^BRIDGE_PUBLIC_KEY=.*/BRIDGE_PUBLIC_KEY=another-server/' "$backups/keys" >"$backups/foreign"
@@ -66,6 +66,13 @@ for file in mixed swapped; do
   [ "$status" != 0 ] && grep -q "isn't the private half" "$root/out" && cmp -s "$env_file" "$root/secrets.env" && no_key_in "$root/out" &&
     check ok "import refuses a $file pair, printing no key" || { check fail "import refuses a $file pair, printing no key"; cat "$root/out" >&2; }
 done
+
+# BSK (Ed25519, ADR 0016 of the v2 repository, phase 3 slice 3a): a private half that isn't this
+# server's BRIDGE_SIGNING_PUBLIC_KEY's is refused, as for the other pairs.
+sed "s/^BRIDGE_SIGNING_PRIVATE_KEY=.*/BRIDGE_SIGNING_PRIVATE_KEY=$(key OTHER_SIGNING_PRIVATE_KEY)/" "$backups/keys" >"$backups/other-bsk"
+trioditis keys import "$backups/other-bsk" >"$root/out" 2>&1 && status=0 || status=$?
+[ "$status" != 0 ] && grep -q "BRIDGE_SIGNING_PRIVATE_KEY isn't the private half" "$root/out" && cmp -s "$env_file" "$root/secrets.env" && no_key_in "$root/out" &&
+  check ok "import refuses a BSK that isn't this server's, printing no key" || { check fail "import refuses a BSK that isn't this server's, printing no key"; cat "$root/out" >&2; }
 
 # A private key that isn't exactly a key: what's checked must be what's saved.
 bytes() { head -c "$1" /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n'; }
@@ -94,7 +101,8 @@ trioditis keys import "$backups/keys" >"$root/out" 2>&1 && status=0 || status=$?
 [ "$status" = 0 ] && grep -qx "BRIDGE_PRIVATE_KEY=$(key BRIDGE_PRIVATE_KEY)" "$env_file" &&
   grep -qx "AGENT_ACCESS_PRIVATE_KEY=$(key AGENT_ACCESS_PRIVATE_KEY)" "$env_file" &&
   grep -qx "BACKUP_KEY=$backup_key" "$env_file" &&
-  [ "$(grep -vE '^(BRIDGE_PRIVATE_KEY|AGENT_ACCESS_PRIVATE_KEY|BACKUP_KEY)=' "$env_file")" = "$(cat "$root/secrets.env")" ] &&
+  grep -qx "BRIDGE_SIGNING_PRIVATE_KEY=$(key BRIDGE_SIGNING_PRIVATE_KEY)" "$env_file" &&
+  [ "$(grep -vE '^(BRIDGE_PRIVATE_KEY|AGENT_ACCESS_PRIVATE_KEY|BACKUP_KEY|BRIDGE_SIGNING_PRIVATE_KEY)=' "$env_file")" = "$(cat "$root/secrets.env")" ] &&
   [ "$(stat -c %a "$env_file")" = 600 ] &&
   check ok "import adds the private keys and the backup key, and changes nothing else" ||
   check fail "import adds the private keys and the backup key, and changes nothing else"

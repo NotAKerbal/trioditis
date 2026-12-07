@@ -38,14 +38,18 @@ make_install() {
   mkdir -p "$root/deploy/install"
   cp "$repo/deploy/install/env-names" "$root/deploy/install/env-names"
   for name in POSTGRES_PASSWORD CONVEX_INSTANCE_SECRET BETTER_AUTH_SECRET GATEWAY_SECRET \
-    TRIODITIS_INTERNAL_TOKEN LOGIN_BROWSER_TOKEN BRIDGE_PUBLIC_KEY AGENT_ACCESS_PUBLIC_KEY CONVEX_ADMIN_KEY; do
+    TRIODITIS_INTERNAL_TOKEN LOGIN_BROWSER_TOKEN BRIDGE_PUBLIC_KEY AGENT_ACCESS_PUBLIC_KEY CONVEX_ADMIN_KEY \
+    BRIDGE_SIGNING_PUBLIC_KEY; do
     echo "$name=test-$name"
   done >"$root/deploy/.env"
   # The private keys and the backup key in the form deploy/.env requires (32 random bytes,
   # base64url).
-  for name in BRIDGE_PRIVATE_KEY AGENT_ACCESS_PRIVATE_KEY BACKUP_KEY; do
+  for name in BRIDGE_PRIVATE_KEY AGENT_ACCESS_PRIVATE_KEY BACKUP_KEY BRIDGE_SIGNING_PRIVATE_KEY; do
     echo "$name=$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
   done >>"$root/deploy/.env"
+  # The bridge trust marker a v2 install's project.sh trust-init writes (ADR 0016 of the v2
+  # repository, phase 3 plan, gap 15): in every backup.
+  printf 'TRIODITIS_BRIDGE_TRUST_ID=%s\nTRIODITIS_BRIDGE_TRUST_GENERATION=2\n' "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" >>"$root/deploy/.env"
   cat >>"$root/deploy/.env" <<EOF
 TRIODITIS_SETUP_TOKEN=test-setup-token
 COMPOSE_PROJECT_NAME=$project

@@ -81,6 +81,12 @@ done <"$root/deploy/.env" | sort)
   grep -q '^BRIDGE_PUBLIC_KEY=test-BRIDGE_PUBLIC_KEY$' "$root/secrets.plain" && ! grep -qF "$(private_value BACKUP_KEY)" "$root/secrets.plain" &&
   check ok "secrets.env is deploy/.env without the private keys and the backup key" ||
   check fail "secrets.env is deploy/.env without the private keys and the backup key"
+# BSK's private half never; the trust marker's two settings always (gap 15).
+grep -qx "TRIODITIS_BRIDGE_TRUST_ID=$(private_value TRIODITIS_BRIDGE_TRUST_ID)" "$root/secrets.plain" &&
+  grep -qx 'TRIODITIS_BRIDGE_TRUST_GENERATION=2' "$root/secrets.plain" && grep -q '^BRIDGE_SIGNING_PUBLIC_KEY=' "$root/secrets.plain" &&
+  ! grep -q '^BRIDGE_SIGNING_PRIVATE_KEY=' "$root/secrets.plain" && ! grep -qF "$(private_value BRIDGE_SIGNING_PRIVATE_KEY)" "$root/secrets.plain" &&
+  check ok "secrets.env holds both trust marker settings and BSK's public half, never its private one" ||
+  check fail "secrets.env holds both trust marker settings and BSK's public half, never its private one"
 decrypt "$backup/archive.enc" | docker run --rm --log-driver none -i --entrypoint sh "$tool" -c '
   mkdir /x && tar -xf - -C /x && ! grep -rqF -e "$1" -e "$2" -e "$3" /x && grep -q "^created [0-9]" /x/trioditis-backup.manifest &&
     grep -q "^postgres 17$" /x/trioditis-backup.manifest' sh "$bk" "$ak" "$(private_value BACKUP_KEY)" &&

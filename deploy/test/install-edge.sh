@@ -273,16 +273,18 @@ if git -C "$repo" cat-file -e "$base:deploy/install/install.sh" 2>/dev/null; the
       TRIODITIS_PROJECT=same-test install $options || true
       grep -v '^docker run' "$log" >"$work/calls.$side"
       sed 's/=.*//' "$work/checkout/deploy/.env" | sort >"$work/names.$side"
-      grep -vE '^(POSTGRES_PASSWORD|CONVEX_INSTANCE_SECRET|BETTER_AUTH_SECRET|GATEWAY_SECRET|TRIODITIS_INTERNAL_TOKEN|LOGIN_BROWSER_TOKEN|TRIODITIS_SETUP_TOKEN|UPDATER_SECRET|BACKUP_KEY|(BRIDGE|AGENT_ACCESS)_(PUBLIC|PRIVATE)_KEY|INSTALL_(EDGE_NETWORK|PROXY_ADDRESS|FRAME_ANCESTORS)|TRIODITIS_VERSION)=' \
+      grep -vE '^(POSTGRES_PASSWORD|CONVEX_INSTANCE_SECRET|BETTER_AUTH_SECRET|GATEWAY_SECRET|TRIODITIS_INTERNAL_TOKEN|LOGIN_BROWSER_TOKEN|TRIODITIS_SETUP_TOKEN|UPDATER_SECRET|BACKUP_KEY|(BRIDGE|AGENT_ACCESS|BRIDGE_SIGNING)_(PUBLIC|PRIVATE)_KEY|INSTALL_(EDGE_NETWORK|PROXY_ADDRESS|FRAME_ANCESTORS)|TRIODITIS_VERSION)=' \
         "$work/checkout/deploy/.env" | sort >"$work/settings.$side"
       cp "$work/checkout/deploy/runtime/config.json" "$work/config.$side" 2>/dev/null || echo none >"$work/config.$side"
     done
     cmp -s "$work/settings.base" "$work/settings.new" && cmp -s "$work/config.base" "$work/config.new" &&
       check ok "standalone ($options): the same settings and runtime config as before" ||
       check fail "standalone ($options): the same settings as before ($(diff "$work/settings.base" "$work/settings.new" | tr '\n' ';'))"
-    [ "$(comm -13 "$work/names.base" "$work/names.new" | tr '\n' ' ')" = 'INSTALL_EDGE_NETWORK INSTALL_FRAME_ANCESTORS INSTALL_PROXY_ADDRESS ' ] &&
+    # The three edge settings, and BSK's pair (ADR 0016 of the v2 repository, phase 3 slice 3a:
+    # made beside BK on every install that has none).
+    [ "$(comm -13 "$work/names.base" "$work/names.new" | tr '\n' ' ')" = 'BRIDGE_SIGNING_PRIVATE_KEY BRIDGE_SIGNING_PUBLIC_KEY INSTALL_EDGE_NETWORK INSTALL_FRAME_ANCESTORS INSTALL_PROXY_ADDRESS ' ] &&
       [ -z "$(comm -23 "$work/names.base" "$work/names.new")" ] &&
-      check ok "standalone ($options): only the three new settings are added, each empty" ||
+      check ok "standalone ($options): only the three new settings are added, each empty, and BSK's pair" ||
       check fail "standalone ($options): only the three new settings ($(comm -3 "$work/names.base" "$work/names.new" | tr '\n' ' '))"
     cmp -s "$work/calls.base" "$work/calls.new" && check ok "standalone ($options): the same Docker calls, but for the key pairs' container" ||
       check fail "standalone ($options): the same Docker calls ($(diff "$work/calls.base" "$work/calls.new" | tr '\n' ';'))"
