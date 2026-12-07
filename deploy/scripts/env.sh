@@ -87,9 +87,9 @@ env_kept() {
 }
 
 # env_classified NAME: whether NAME is one a deploy/.env may hold: listed in env-names (what
-# a backup keeps), or one of the server's three keys (what it never does).
+# a backup keeps), or one of the server's four private keys (what it never does).
 env_classified() {
-  case "$1" in BRIDGE_PRIVATE_KEY | AGENT_ACCESS_PRIVATE_KEY | BACKUP_KEY) return 0 ;; esac
+  case "$1" in BRIDGE_PRIVATE_KEY | AGENT_ACCESS_PRIVATE_KEY | BACKUP_KEY | BRIDGE_SIGNING_PRIVATE_KEY) return 0 ;; esac
   # shellcheck disable=SC2154 # env_names_file is set by the caller
   grep -qxF "$1" "$env_names_file"
 }

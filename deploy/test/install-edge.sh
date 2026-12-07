@@ -66,7 +66,7 @@ case "$1" in
   build | ps) ;;
   run)
     # The installer before gen-keys.sh made its key pairs in a container.
-    for name in BRIDGE AGENT_ACCESS; do printf '%s_PUBLIC_KEY=stub-public\n%s_PRIVATE_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n' "$name" "$name"; done
+    for name in BRIDGE AGENT_ACCESS BRIDGE_SIGNING; do printf '%s_PUBLIC_KEY=stub-public\n%s_PRIVATE_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n' "$name" "$name"; done
     ;;
   network)
     for last; do :; done

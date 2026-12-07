@@ -33,6 +33,9 @@ type Network struct {
 	// BackfillBatchDelay, if set, is how many seconds the backfill queue waits between
 	// batches of older history, in place of the host's default.
 	BackfillBatchDelay int
+	// HoldCommands, if set, holds the host's stored commands while it says so: the fixture
+	// network's test seam only (connector.Options.Hold).
+	HoldCommands func() bool
 }
 
 var registry = map[string]Network{}

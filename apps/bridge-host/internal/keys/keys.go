@@ -46,6 +46,12 @@ type cached struct {
 type Keys struct {
 	Fetcher Fetcher
 	Store   *store.Store
+	// Bound is core mode (ADR 0016 of the v2 repository, phase 3 slice 3a): Fetcher is the
+	// trust service, and a person's objects are sealed only to their bound identity key, read
+	// fresh each time. Nothing is cached, in memory or in the database, nothing older is used
+	// when the service doesn't answer (the event waits instead), and nothing is sealed to the
+	// agent-access key.
+	Bound bool
 
 	lock  sync.Mutex
 	cache map[string]cached
@@ -57,6 +63,13 @@ func New(fetcher Fetcher, st *store.Store) *Keys {
 
 // For returns a person's keys.
 func (k *Keys) For(ctx context.Context, userID string) (*protocol.RecipientKeys, error) {
+	if k.Bound {
+		fresh, err := k.Fetcher.FetchKeys(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		return &protocol.RecipientKeys{Identity: fresh.Identity}, nil
+	}
 	k.lock.Lock()
 	entry, ok := k.cache[userID]
 	k.lock.Unlock()
@@ -100,7 +113,7 @@ func (k *Keys) Recipients(ctx context.Context, userID, portalID string) ([]seal.
 		return nil, err
 	}
 	out := []seal.PublicKey{identity}
-	if portalID != "" && slices.Contains(keys.AgentGrantedPortals, portalID) && keys.AgentAccess.PublicKey != "" {
+	if !k.Bound && portalID != "" && slices.Contains(keys.AgentGrantedPortals, portalID) && keys.AgentAccess.PublicKey != "" {
 		agent, err := seal.ParsePublicKey(keys.AgentAccess.PublicKey)
 		if err != nil {
 			return nil, err

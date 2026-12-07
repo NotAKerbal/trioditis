@@ -37,6 +37,11 @@ x-bridge-env: &bridge-env
   # The last restore's ID: a bridge host whose database hasn't settled it holds the backup's
   # queue, and settles it rather than run it (docs/deploy.md, Restore).
   TRIODITIS_RESTORE_ID: ${RESTORE_ID:-}
+  # Core identity (ADR 0016 of the v2 repository, phase 3 slice 3a): a host in core mode seals
+  # only to the keys a person bound with the bridge trust service, read from it at
+  # TRIODITIS_TRUST_URL, and refuses to start without one.
+  TRIODITIS_IDENTITY: ${TRIODITIS_IDENTITY:-}
+  TRIODITIS_TRUST_URL: ${TRIODITIS_TRUST_URL:-}
 
 # For the networks that sign in on their website: the sign-in browser, and the egress proxies
 # it reaches the web through, one per browser, at the name each such service gives as

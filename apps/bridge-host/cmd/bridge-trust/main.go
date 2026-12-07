@@ -1,0 +1,151 @@
+// Command bridge-trust is the bridge trust service (ADR 0016 of the v2 repository, phase 3 slice
+// 3a; apps/bridge-host/internal/trust).
+//
+//	bridge-trust run                          serve both listeners (default)
+//	bridge-trust init <marker id> <generation> make a new install's store, with its marker
+//
+// Settings, from the environment:
+//
+//	TRUST_DATA_DIR    the trust storage (the binding store), default /data
+//	TRUST_FILES_DIR   the deployment's trust files (trust.json, marker.json), default /trust
+//	TRUST_BIND_ADDR   the bind listener, on the network only the edge and this service join
+//	                  (a name resolves to this container's address on that network)
+//	TRUST_HOSTS_ADDR  the host-read listener, on the network only this service and the bridge
+//	                  hosts join
+//	BRIDGE_SIGNING_PRIVATE_KEY / BRIDGE_SIGNING_PUBLIC_KEY
+//	                  BSK, which signs receipts (Ed25519 seed and public key, base64url)
+//	TRUST_LIMIT_ADDR / TRUST_LIMIT_TOTAL
+//	                  unauthenticated requests allowed, "<burst>/<per second>" (defaults 30/0.5
+//	                  per address, 300/20 in all)
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/rs/zerolog"
+
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trust"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trustproto"
+)
+
+func env(name, fallback string) string {
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func rate(name, fallback string) (trust.Rate, error) {
+	value := env(name, fallback)
+	burst, perSecond, ok := strings.Cut(value, "/")
+	b, err1 := strconv.ParseFloat(burst, 64)
+	p, err2 := strconv.ParseFloat(perSecond, 64)
+	if !ok || err1 != nil || err2 != nil || b < 1 || p <= 0 {
+		return trust.Rate{}, fmt.Errorf("%s is <burst>/<per second>", name)
+	}
+	return trust.Rate{Burst: b, PerSecond: p}, nil
+}
+
+func main() {
+	log := zerolog.New(os.Stderr).With().Timestamp().Str("component", "bridge-trust").Logger()
+	if err := run(log, os.Args[1:]); err != nil {
+		log.Error().Msg(err.Error())
+		os.Exit(1)
+	}
+}
+
+func run(log zerolog.Logger, args []string) error {
+	dataDir := env("TRUST_DATA_DIR", "/data")
+	command := "run"
+	if len(args) > 0 {
+		command = args[0]
+	}
+	switch command {
+	case "init":
+		if len(args) != 3 {
+			return errors.New("usage: bridge-trust init <marker id> <generation>")
+		}
+		generation, err := strconv.ParseInt(args[2], 10, 64)
+		if err != nil {
+			return errors.New("the generation is a number")
+		}
+		if err = trust.Init(dataDir, trust.Marker{ID: args[1], Generation: generation}, log); err != nil {
+			return fmt.Errorf("init: %w", err)
+		}
+		log.Info().Msg("Made the binding store")
+		return nil
+	case "run":
+	default:
+		return fmt.Errorf("unknown command %q", command)
+	}
+
+	bsk, err := trustproto.ParseSigningKey(os.Getenv("BRIDGE_SIGNING_PRIVATE_KEY"), os.Getenv("BRIDGE_SIGNING_PUBLIC_KEY"))
+	if err != nil {
+		return errors.New("BRIDGE_SIGNING_PRIVATE_KEY and BRIDGE_SIGNING_PUBLIC_KEY must be BSK's halves")
+	}
+	perAddr, err := rate("TRUST_LIMIT_ADDR", "30/0.5")
+	if err != nil {
+		return err
+	}
+	total, err := rate("TRUST_LIMIT_TOTAL", "300/20")
+	if err != nil {
+		return err
+	}
+	bindAddr, hostsAddr := os.Getenv("TRUST_BIND_ADDR"), os.Getenv("TRUST_HOSTS_ADDR")
+	if bindAddr == "" || hostsAddr == "" {
+		return errors.New("TRUST_BIND_ADDR and TRUST_HOSTS_ADDR are required, each on its own network")
+	}
+	store, err := trust.Open(dataDir, log.With().Str("db_section", "trust").Logger())
+	if err != nil {
+		return fmt.Errorf("opening the binding store: %w", err)
+	}
+	defer store.Close()
+	svc := &trust.Service{
+		Files: env("TRUST_FILES_DIR", "/trust"), Store: store, BSK: bsk,
+		Kid:    trustproto.KeyID(bsk.Public().(ed25519.PublicKey)),
+		Limits: &trust.Limits{PerAddr: perAddr, Total: total}, Log: log,
+	}
+	if _, err = trust.Read(svc.Files); err != nil {
+		// Not fatal: every request is refused until the files are there and right.
+		log.Warn().Msg("The trust files aren't readable yet; refusing everything until they are")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	bound, waitBind, err := trust.Serve(ctx, bindAddr, svc.BindRoutes(), log)
+	if err != nil {
+		return fmt.Errorf("the bind listener: %w", err)
+	}
+	hosts, waitHosts, err := trust.Serve(ctx, hostsAddr, svc.HostRoutes(), log)
+	if err != nil {
+		stop()
+		_ = waitBind()
+		return fmt.Errorf("the host-read listener: %w", err)
+	}
+	log.Info().Str("bind", bound).Str("hosts", hosts).Msg("Bridge trust service running")
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				if err := store.Prune(ctx, now); err != nil && ctx.Err() == nil {
+					log.Warn().Msg("Pruning redeemed grants failed")
+				}
+			}
+		}
+	}()
+	errBind, errHosts := waitBind(), waitHosts()
+	return errors.Join(errBind, errHosts)
+}

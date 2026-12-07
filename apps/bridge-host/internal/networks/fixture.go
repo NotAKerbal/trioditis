@@ -4,6 +4,8 @@ package networks
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -27,6 +29,13 @@ const (
 
 func init() {
 	register("fixture", Network{
+		// <dir>/hold-commands holds the host's stored commands (admitted, not yet run): the
+		// check stack's way to change what a command's last check finds after its admission
+		// (ADR 0016 of the v2 repository, phase 3 slice 3a, the trust outage).
+		HoldCommands: func() bool {
+			_, err := os.Stat(filepath.Join(fixtureDir(), "hold-commands"))
+			return err == nil
+		},
 		New: func() (bridgev2.NetworkConnector, error) { return testconnector.New(), nil },
 		Background: func(ctx context.Context, conn bridgev2.NetworkConnector, log zerolog.Logger) func() {
 			n, ok := conn.(*testconnector.Network)

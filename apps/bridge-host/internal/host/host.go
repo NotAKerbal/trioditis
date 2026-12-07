@@ -31,6 +31,7 @@ import (
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/server"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/signin"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/store"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trustclient"
 )
 
 // Config configures one bridge host process.
@@ -57,6 +58,13 @@ type Config struct {
 	NetworkConnector bridgev2.NetworkConnector
 	// KeyFetcher replaces the gateway as the source of recipient keys, for dev and tests.
 	KeyFetcher keys.Fetcher
+	// TrustURL is core mode's trust service (its host listener, ADR 0016 of the v2 repository,
+	// phase 3 slice 3a): when set, it is the only source of recipient keys (the bound identity
+	// key, read fresh, never cached), and every command is checked against the person's
+	// binding when admitted and just before it runs.
+	TrustURL string
+	// HoldCommands, if set, holds stored commands while it says so (the fixture's test seam).
+	HoldCommands func() bool
 	// AdjustBridgeConfig lets callers change bridgev2's settings: tests, and a network's own
 	// backfill pacing.
 	AdjustBridgeConfig func(*bridgeconfig.BridgeConfig)
@@ -159,10 +167,18 @@ func New(cfg Config) (*Host, error) {
 			fetcher = client
 		}
 	}
+	var trust *trustclient.Client
+	if cfg.TrustURL != "" {
+		if trust, err = trustclient.New(cfg.TrustURL); err != nil {
+			return nil, err
+		}
+		fetcher = trust
+	}
 	if fetcher == nil {
 		return nil, errors.New("host: a gateway URL or key fetcher is required")
 	}
 	h.Keys = keys.New(fetcher, h.Store)
+	h.Keys.Bound = trust != nil
 	mediaStore, err := media.New(filepath.Join(cfg.DataDir, "media", cfg.Network))
 	if err != nil {
 		return nil, err
@@ -180,8 +196,11 @@ func New(cfg Config) (*Host, error) {
 		Network: cfg.Network, Store: h.Store, Keys: h.Keys, Media: mediaStore,
 		BridgeKey: cfg.BridgeKey,
 		Notify:    notify, SendTimeout: cfg.SendTimeout, Signin: cfg.Signin,
-		History: history,
+		History: history, Hold: cfg.HoldCommands,
 	})
+	if trust != nil {
+		h.Connector.Trust = trust
+	}
 	bridgeCfg := BridgeConfig()
 	if cfg.AdjustBridgeConfig != nil {
 		cfg.AdjustBridgeConfig(bridgeCfg)

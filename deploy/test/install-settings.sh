@@ -61,7 +61,7 @@ case "$1" in
     ;;
   build) ;;
   run)
-    for name in BRIDGE AGENT_ACCESS; do echo "${name}_PUBLIC_KEY=stub-public" "${name}_PRIVATE_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" | tr ' ' '\n'; done
+    for name in BRIDGE AGENT_ACCESS BRIDGE_SIGNING; do echo "${name}_PUBLIC_KEY=stub-public" "${name}_PRIVATE_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" | tr ' ' '\n'; done
     ;;
   compose)
     [ "${2:-}" != version ] || exit 0

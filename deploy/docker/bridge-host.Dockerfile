@@ -77,7 +77,8 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
   cd apps/bridge-host \
   && tags='' && if [ -f /libsignal/libsignal_ffi.a ]; then tags=libsignal; fi \
   && if [ "$WITH_FIXTURE" = 1 ]; then tags="${tags:+$tags,}fixture"; fi \
-  && CGO_ENABLED=1 LIBRARY_PATH=/libsignal go build -tags "$tags" -trimpath -ldflags='-s -w' -o /out/bridge-host ./cmd/bridge-host
+  && CGO_ENABLED=1 LIBRARY_PATH=/libsignal go build -tags "$tags" -trimpath -ldflags='-s -w' -o /out/bridge-host ./cmd/bridge-host \
+  && CGO_ENABLED=1 go build -trimpath -ldflags='-s -w' -o /out/bridge-trust ./cmd/bridge-trust
 
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
 
@@ -98,6 +99,9 @@ RUN if [ -n "$DEBIAN_SNAPSHOT" ]; then \
   && useradd --system --uid 10001 --create-home bridge \
   && mkdir -p /data && chown bridge:bridge /data
 COPY --from=build /out/bridge-host /usr/local/bin/bridge-host
+# The bridge trust service (ADR 0016 of the v2 repository, phase 3 slice 3a), run from the same
+# image with `--entrypoint bridge-trust`.
+COPY --from=build /out/bridge-trust /usr/local/bin/bridge-trust
 
 USER bridge
 ENV BRIDGE_DATA_DIR=/data BRIDGE_HOST_ADDR=0.0.0.0:8611

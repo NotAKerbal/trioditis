@@ -3,10 +3,12 @@ package connector
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/protocol"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/store"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trustclient"
 )
 
 // Commands are stored, payload included, before the gateway is told 202, and a worker runs
@@ -28,6 +30,11 @@ func (c *Connector) Submit(ctx context.Context, cmd *protocol.Command) error {
 	if seen, err := c.Store.HasCommand(ctx, cmd.CommandID); err != nil || seen {
 		return err
 	}
+	// Core mode: nothing is admitted for someone without a binding, or while the trust service
+	// doesn't answer.
+	if err := c.trustCheck(ctx, cmd); err != nil {
+		return err
+	}
 	if err := c.Prepare(ctx, cmd); err != nil {
 		return err
 	}
@@ -36,6 +43,23 @@ func (c *Connector) Submit(ctx context.Context, cmd *protocol.Command) error {
 	}
 	c.wakeWorker()
 	return nil
+}
+
+// trustCheck is the binding check, as a refusal the command's sender sees by its code: 503
+// while the trust service doesn't answer, 403 without a binding.
+func (c *Connector) trustCheck(ctx context.Context, cmd *protocol.Command) error {
+	if c.Trust == nil {
+		return nil
+	}
+	err := c.Trust.Check(ctx, cmd.UserID)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, trustclient.ErrUnbound):
+		return &CommandError{Status: http.StatusForbidden, Code: protocol.ErrUnbound, Detail: "the person has no binding"}
+	default:
+		return &CommandError{Status: http.StatusServiceUnavailable, Code: protocol.ErrTrustUnavailable, Detail: "the trust service didn't answer"}
+	}
 }
 
 func (c *Connector) wakeWorker() {
@@ -84,6 +108,9 @@ func (c *Connector) waitForLanes() {
 }
 
 func (c *Connector) runQueued(ctx context.Context) {
+	if c.Hold != nil && c.Hold() {
+		return
+	}
 	queued, err := c.Store.QueuedCommands(ctx)
 	if err != nil {
 		c.Log.Err(err).Msg("Failed to read the command queue")
@@ -154,7 +181,14 @@ func (c *Connector) runOne(ctx context.Context, cmd *protocol.Command) {
 // report can't be written, the command stays started, payload and all, for the next start.
 func (c *Connector) execute(ctx context.Context, cmd *protocol.Command) {
 	log := c.Log.With().Str("command_id", cmd.CommandID).Str("command_type", cmd.Type).Logger()
-	if err := c.HandleCommand(ctx, cmd); err != nil {
+	// The last check before the connector has it (core mode): the binding again, so a trust
+	// service that stopped answering after admission refuses it here, before anything reaches
+	// the network. (3c's effect gate moves the deciding check to the provider boundary.)
+	err := c.trustCheck(ctx, cmd)
+	if err == nil {
+		err = c.HandleCommand(ctx, cmd)
+	}
+	if err != nil {
 		code := protocol.ErrInternal
 		var cmdErr *CommandError
 		refused := errors.As(err, &cmdErr)

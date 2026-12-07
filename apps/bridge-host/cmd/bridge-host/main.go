@@ -121,6 +121,14 @@ func main() {
 		Log:              log,
 	}
 	cfg.AdjustBridgeConfig = adjustBridgeConfig(spec)
+	// Core mode (Messages signed in by a v2 Core, ADR 0016 of that repository): the person's
+	// binding comes from the trust service and nothing else, so a host told it is in core mode
+	// without one refuses to start rather than seal to keys the gateway names.
+	cfg.TrustURL = os.Getenv("TRIODITIS_TRUST_URL")
+	if os.Getenv("TRIODITIS_IDENTITY") == "core" && cfg.TrustURL == "" && !*devKeys {
+		log.Fatal().Msg("TRIODITIS_IDENTITY is core, so TRIODITIS_TRUST_URL (the trust service's host listener) is required")
+	}
+	cfg.HoldCommands = spec.HoldCommands
 	cfg.CommandAddr = "http://" + cfg.ListenAddr
 	if command == "run" && os.Getenv("LOGIN_BROWSER_URL") != "" {
 		launcher, err := signinLauncher(spec, log)

@@ -56,6 +56,18 @@ type Options struct {
 	// DescribeSettle is how long DescribeDirectChats lets changes it may have raced settle
 	// before checking them; five seconds if zero.
 	DescribeSettle time.Duration
+	// Trust, in core mode, checks a person's binding with the trust service when a command is
+	// admitted and again just before it runs (ADR 0016 of the v2 repository, phase 3 slice 3a).
+	Trust TrustCheck
+	// Hold, if set and true, keeps the worker from starting stored commands: the fixture
+	// network's test seam (a command admitted, then held while a test changes what the last
+	// check finds). Never set outside -tags fixture builds.
+	Hold func() bool
+}
+
+// TrustCheck is the trust service's binding check (trustclient.Client).
+type TrustCheck interface {
+	Check(ctx context.Context, userID string) error
 }
 
 // HistoryGate waits, for a bounded time, until the server has room for more history, and says

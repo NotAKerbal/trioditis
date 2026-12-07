@@ -138,9 +138,9 @@ random_hex() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
 
 # The bundle's Node image (as in deploy/docker/node.Dockerfile), for deriving public keys.
 node_image=node:24.21-bookworm-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20
-# Reads "<name> <X25519 private key, base64url>" lines on stdin and prints "<name> <its public
-# key>" for each, in a container with no network that logs nothing: the keys never become
-# arguments or reach a log.
+# Reads "<name> <private key, base64url>" lines on stdin and prints "<name> <its public key>" for
+# each, in a container with no network that logs nothing: the keys never become arguments or
+# reach a log. BRIDGE_SIGNING's is an Ed25519 seed (BSK); every other an X25519 key.
 node_ready() { docker image inspect "$node_image" >/dev/null 2>&1 || docker pull -q "$node_image" >/dev/null; }
 derive_public_keys() {
   node_ready
@@ -152,7 +152,8 @@ derive_public_keys() {
         const [name, privateKey] = line.split(' ')
         const raw = Buffer.from(privateKey, 'base64url')
         if (raw.length !== 32) { console.log(name + ' invalid'); continue }
-        const pkcs8 = Buffer.concat([Buffer.from('302e020100300506032b656e04220420', 'hex'), raw])
+        const prefix = name === 'BRIDGE_SIGNING' ? '302e020100300506032b657004220420' : '302e020100300506032b656e04220420'
+        const pkcs8 = Buffer.concat([Buffer.from(prefix, 'hex'), raw])
         const spki = createPublicKey(createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' }))
           .export({ format: 'der', type: 'spki' })
         console.log(name + ' ' + spki.subarray(-32).toString('base64url'))
@@ -229,10 +230,11 @@ backup_id() {
   printf '%s' "$id"
 }
 # The server's private keys, which open what's sealed to it: the bridge key (sends and login
-# input) and the agent-access key (granted chats); and the backup key, which opens its backups.
-# Backups leave them out; `keys` moves them.
-private_keys='BRIDGE_PRIVATE_KEY|AGENT_ACCESS_PRIVATE_KEY|BACKUP_KEY'
-key_names='BRIDGE_PUBLIC_KEY BRIDGE_PRIVATE_KEY AGENT_ACCESS_PUBLIC_KEY AGENT_ACCESS_PRIVATE_KEY BACKUP_KEY'
+# input) and the agent-access key (granted chats); the backup key, which opens its backups; and
+# the bridge signing key, BSK, whose signatures the bridge's people check (ADR 0016 of the v2
+# repository, phase 3 slice 3a). Backups leave them out; `keys` moves them.
+private_keys='BRIDGE_PRIVATE_KEY|AGENT_ACCESS_PRIVATE_KEY|BACKUP_KEY|BRIDGE_SIGNING_PRIVATE_KEY'
+key_names='BRIDGE_PUBLIC_KEY BRIDGE_PRIVATE_KEY AGENT_ACCESS_PUBLIC_KEY AGENT_ACCESS_PRIVATE_KEY BACKUP_KEY BRIDGE_SIGNING_PUBLIC_KEY BRIDGE_SIGNING_PRIVATE_KEY'
 # The value of $1 in checked text $2.
 value_in() { printf '%s\n' "$2" | env_value "$1"; }
 # backend_post PATH: POSTs to the backend's own API inside its container (http://localhost:3210),
@@ -541,7 +543,7 @@ case "${1:-}" in
     : >"$plain/secrets.env"
     for name in $present; do
       # The restore epoch is the install's, never a backup's (ADR 0016 of the v2 repository, §3).
-      case "$name" in BRIDGE_PRIVATE_KEY | AGENT_ACCESS_PRIVATE_KEY | BACKUP_KEY | TRIODITIS_RESTORE_EPOCH) continue ;; esac
+      case "$name" in BRIDGE_PRIVATE_KEY | AGENT_ACCESS_PRIVATE_KEY | BACKUP_KEY | BRIDGE_SIGNING_PRIVATE_KEY | TRIODITIS_RESTORE_EPOCH) continue ;; esac
       case "$allowed" in *" $name "*) ;; *) left_out="$left_out $name" && continue ;; esac
       value=$(env_value "$name" <"$snapshot") || copy_failed
       printf '%s=%s\n' "$name" "$value" >>"$plain/secrets.env" || copy_failed
@@ -562,7 +564,7 @@ case "${1:-}" in
     patterns="$plain/.patterns"
     expected=0
     : >"$patterns"
-    for key_name in BRIDGE_PRIVATE_KEY AGENT_ACCESS_PRIVATE_KEY BACKUP_KEY; do
+    for key_name in BRIDGE_PRIVATE_KEY AGENT_ACCESS_PRIVATE_KEY BACKUP_KEY BRIDGE_SIGNING_PRIVATE_KEY; do
       key_value=$(value_in "$key_name" "$env_text")
       [ -n "$key_value" ] || continue
       printf '%s\n' "$key_value" >>"$patterns"
@@ -1161,13 +1163,13 @@ INSTALL_OWN_VOLUMES=1"
 COMPOSE_PROJECT_NAME=$project
 RESTORE_PENDING=$backup_at
 RESTORE_ID=$restore_id"
-    for name in BRIDGE_PRIVATE_KEY AGENT_ACCESS_PRIVATE_KEY BACKUP_KEY; do
+    for name in BRIDGE_PRIVATE_KEY AGENT_ACCESS_PRIVATE_KEY BACKUP_KEY BRIDGE_SIGNING_PRIVATE_KEY; do
       value=$(value_in "$name" "$keys_from")
       [ -z "$value" ] || new_text="$new_text
 $name=$value"
     done
     for name in $(printf '%s\n' "$env_text" | env_names); do
-      case "$name" in BRIDGE_PRIVATE_KEY | AGENT_ACCESS_PRIVATE_KEY | BACKUP_KEY) continue ;; esac
+      case "$name" in BRIDGE_PRIVATE_KEY | AGENT_ACCESS_PRIVATE_KEY | BACKUP_KEY | BRIDGE_SIGNING_PRIVATE_KEY) continue ;; esac
       ! grep -qxF "$name" "$env_names_file" || continue
       new_text="$new_text
 $name=$(value_in "$name" "$env_text")"
@@ -1252,6 +1254,24 @@ ${pair}_PRIVATE_KEY=$private"
       backup_key=${file_backup:-$existing}
       [ -z "$backup_key" ] || new_text="$new_text
 BACKUP_KEY=$backup_key"
+      # BSK, from a key file that has it (one exported before BSK existed doesn't): its private
+      # half must be the public key deploy/.env names, derived here; otherwise deploy/.env's own
+      # stays.
+      file_bsk=$(value_in BRIDGE_SIGNING_PRIVATE_KEY "$key_file_text")
+      existing=$(value_in BRIDGE_SIGNING_PRIVATE_KEY "$env_text")
+      if [ -n "$file_bsk" ]; then
+        valid_key "$file_bsk" ||
+          { echo "$3's BRIDGE_SIGNING_PRIVATE_KEY isn't a key (43 characters of unpadded base64url). Nothing was changed." >&2; exit 1; }
+        [ -z "$existing" ] || [ "$existing" = "$file_bsk" ] ||
+          { echo "deploy/.env already has a different BRIDGE_SIGNING_PRIVATE_KEY. Nothing was changed." >&2; exit 1; }
+        derived=$(printf 'BRIDGE_SIGNING %s\n' "$file_bsk" | derive_public_keys | sed -n 's/^BRIDGE_SIGNING //p') ||
+          { echo "Couldn't check the keys (Docker is needed for that). Nothing was changed." >&2; exit 1; }
+        [ -n "$derived" ] && [ "$derived" = "$(value_in BRIDGE_SIGNING_PUBLIC_KEY "$env_text")" ] ||
+          { echo "$3's BRIDGE_SIGNING_PRIVATE_KEY isn't the private half of this server's BRIDGE_SIGNING_PUBLIC_KEY. Nothing was changed." >&2; exit 1; }
+      fi
+      bsk=${file_bsk:-$existing}
+      [ -z "$bsk" ] || new_text="$new_text
+BRIDGE_SIGNING_PRIVATE_KEY=$bsk"
       printf '%s\n' "$new_text" | sed '/^$/d' | env_write "$env_file" || { echo "Nothing was changed." >&2; exit 1; }
       echo "Imported the server's private keys into deploy/.env. Run deploy/install/install.sh to start the server."
     fi

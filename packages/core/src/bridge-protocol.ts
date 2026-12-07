@@ -23,6 +23,11 @@ export const ERROR_CODES = [
   'internal',
   'not_found',
   'invalid_identifier',
+  // Core mode (ADR 0016 of the v2 repository, phase 3 slice 3a): the trust service didn't answer
+  // when a command was admitted or just before it ran (it never reached the network), or the
+  // person has no binding.
+  'trust_unavailable',
+  'unbound',
 ] as const
 export type ErrorCode = (typeof ERROR_CODES)[number]
 

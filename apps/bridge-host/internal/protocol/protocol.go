@@ -308,6 +308,12 @@ const (
 	// ErrInvalidIdentifier: what a startChat named isn't a phone number or username the
 	// network takes (too few digits, say), so nobody was looked up.
 	ErrInvalidIdentifier = "invalid_identifier"
+	// ErrTrustUnavailable: in core mode, the trust service didn't answer when the command was
+	// admitted or just before it ran, so it never reached the network (ADR 0016 of the v2
+	// repository, phase 3 slice 3a).
+	ErrTrustUnavailable = "trust_unavailable"
+	// ErrUnbound: in core mode, the person has no binding, so nothing acts for them.
+	ErrUnbound = "unbound"
 )
 
 // LoginStep is one step of a login flow, rendered by the app's generic login stepper.

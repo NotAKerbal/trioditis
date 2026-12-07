@@ -732,8 +732,10 @@ set_var \
 # without its private one, is what restoring a backup's secrets.env leaves (backups keep the
 # private keys out), so the install stops for `keys import`: a new pair would make what's
 # sealed to the old one unreadable, so it's made only when asked for with --new-server-keys.
+# BRIDGE_SIGNING is BSK (Ed25519), the bridge's signing key, made beside the bridge key (ADR 0016
+# of the v2 repository, phase 3 slice 3a): an install from before it gets one on its next run.
 new_pairs=()
-for pair in BRIDGE AGENT_ACCESS; do
+for pair in BRIDGE AGENT_ACCESS BRIDGE_SIGNING; do
   public=$(get "${pair}_PUBLIC_KEY")
   private=$(get "${pair}_PRIVATE_KEY")
   if [ -n "$public" ] && [ -n "$private" ]; then

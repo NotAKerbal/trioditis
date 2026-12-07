@@ -1,7 +1,7 @@
 # The settings install.sh writes to deploy/.env, which `deploy/trioditis backup` copies into a
-# backup's secrets.env: only these, one per line. The other three names it writes,
-# BRIDGE_PRIVATE_KEY, AGENT_ACCESS_PRIVATE_KEY and BACKUP_KEY, never go into a backup (they're
-# kept apart with `deploy/trioditis keys export`). A name the installer starts writing must be
+# backup's secrets.env: only these, one per line. The other four names it writes,
+# BRIDGE_PRIVATE_KEY, AGENT_ACCESS_PRIVATE_KEY, BACKUP_KEY and BRIDGE_SIGNING_PRIVATE_KEY, never
+# go into a backup (they're kept apart with `deploy/trioditis keys export`). A name the installer starts writing must be
 # added here or to those three; deploy/test/install-settings.sh fails until it is.
 INSTALL_MODE
 INSTALL_DOMAIN
@@ -39,6 +39,9 @@ UPDATER_SECRET
 CONVEX_ADMIN_KEY
 BRIDGE_PUBLIC_KEY
 AGENT_ACCESS_PUBLIC_KEY
+# BSK's public half (ADR 0016 of the v2 repository, phase 3 slice 3a): the bridge's signatures
+# are checked against it.
+BRIDGE_SIGNING_PUBLIC_KEY
 TELEGRAM_API_ID
 TELEGRAM_API_HASH
 INSTALL_EDGE_NETWORK
@@ -66,3 +69,9 @@ TRIODITIS_IDENTITY
 TRIODITIS_CORE_ISSUER
 TRIODITIS_CORE_JWKS
 TRIODITIS_CORE_STEP_JWKS
+# The bridge trust marker (ADR 0016 of the v2 repository, phase 3 plan, gap 15), written by a
+# Trioditis install's `project.sh trust-init` (once, for a genuinely new install) and by its trust
+# recovery, never by install.sh: the trust store's ID and the generation each recovery raises.
+# Unlike the restore epoch it IS in every backup, so a restore never leaves a host without it.
+TRIODITIS_BRIDGE_TRUST_ID
+TRIODITIS_BRIDGE_TRUST_GENERATION
