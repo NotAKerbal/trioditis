@@ -7,6 +7,7 @@ import type { DataModel } from './_generated/dataModel'
 import { action, internalQuery, type ActionCtx, type QueryCtx } from './_generated/server'
 import { currentUserId, requireSessionIfGiven } from './lib/session'
 import { retired } from './lib/networks'
+import { identityMode, refuseInCoreMode } from './lib/coreIdentity'
 
 // The Trioditis MCP server, at <site>/mcp, for the person's own agents (Dots, Grokbot, any
 // MCP client). @convex-dev/mcp is its OAuth 2.1 server too: an agent registers itself, sends
@@ -106,6 +107,9 @@ export const networksForUser = internalQuery({
  */
 class MembersOnlyMcpServer extends McpServer<string> {
   override async authenticate(ctx: ToolCtx, request: Request): Promise<McpUser<string> | null> {
+    // Agents are refused in core mode until they have a design of their own (ADR 0016 of the v2
+    // repository, decision 11): http.ts answers 404 on every MCP route then too.
+    if (identityMode() === 'core') return null
     const user = await super.authenticate(ctx, request)
     if (!user) return null
     if (await ctx.runQuery(internal.members.isMember, { userId: user.userId })) return user
@@ -145,6 +149,7 @@ export const mcp: McpServer<string> = new MembersOnlyMcpServer(components.mcp, {
 // Only a member of this server can approve an agent.
 const consent = mcp.api({
   getUserId: async (ctx) => {
+    if (identityMode() === 'core') return null
     // The component types `ctx` as only `auth`, but these run as Convex functions.
     const functionCtx = ctx as GenericCtx<DataModel>
     const userId = await currentUserId(functionCtx)
@@ -174,6 +179,7 @@ export const authorize = action({
   // request.
   returns: v.object({ redirectUrl: v.union(v.string(), v.null()) }),
   handler: async (ctx, { sessionId, ...args }): Promise<{ redirectUrl: string | null }> => {
+    refuseInCoreMode()
     await requireSessionIfGiven(ctx, sessionId)
     // A request made before a scope was withdrawn can still be waiting; approving it would grant
     // a scope with no tool behind it. New requests for such a scope are refused at /authorize.

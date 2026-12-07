@@ -10,6 +10,7 @@ import { queueLoginCancel, queueLogout } from './lib/outbox'
 import { issueReset } from './lib/passwordReset'
 import { deleteAllAuthRows } from './lib/authRows'
 import { leftSignedIn, noteCleanup, settleCleanup } from './lib/formerMembers'
+import { identityMode, refuseInCoreMode } from './lib/coreIdentity'
 
 // Who is on this server. Accounts start from an invitation; the first account, the admin,
 // starts from the setup token the installer generates (TRIODITIS_SETUP_TOKEN).
@@ -67,6 +68,8 @@ export const reserveAdmission = internalMutation({
   args: { email: v.string(), tokenHash: v.optional(v.string()) },
   returns: v.object({ allowed: v.boolean() }),
   handler: async (ctx, { email, tokenHash }) => {
+    // Core signs people in (ADR 0016 of the v2 repository): no sign-up, setup token included.
+    if (identityMode() === 'core') return { allowed: false }
     const now = Date.now()
     const address = normalizeEmail(email)
     if (!(await hasMembers(ctx))) {
@@ -98,6 +101,7 @@ export const onAccountCreated = internalMutation({
   args: { userId: v.string(), email: v.string(), tokenHash: v.optional(v.string()) },
   returns: v.object({ admitted: v.boolean() }),
   handler: async (ctx, { userId, email, tokenHash }) => {
+    if (identityMode() === 'core') return { admitted: false }
     const now = Date.now()
     const address = normalizeEmail(email)
     if (!(await hasMembers(ctx))) {
@@ -170,6 +174,8 @@ export const invite = mutation({
   args: { email: v.string(), role, sessionId: v.optional(v.string()) },
   returns: v.object({ invitationId: v.id('invitations'), token: v.string() }),
   handler: async (ctx, args) => {
+    // Local administration: Core's, in core mode (ADR 0016 of the v2 repository, §1).
+    refuseInCoreMode()
     await requireSessionIfGiven(ctx, args.sessionId)
     const admin = await requireAdmin(ctx)
     // A demo deployment (previews, nightly) has a shared, published login; nobody can be
@@ -197,6 +203,7 @@ export const invite = mutation({
 export const invitations = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, { paginationOpts }) => {
+    refuseInCoreMode()
     await requireAdmin(ctx)
     const result = await ctx.db
       .query('invitations')
@@ -211,6 +218,7 @@ export const invitations = query({
 export const list = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, { paginationOpts }) => {
+    refuseInCoreMode()
     const admin = await requireAdmin(ctx)
     const result = await ctx.db.query('members').paginate(paginationOpts)
     const page = await Promise.all(
@@ -240,6 +248,7 @@ export const issuePasswordReset = mutation({
   args: { userId: v.string(), sessionId: v.optional(v.string()) },
   returns: v.object({ token: v.string(), expiresAt: v.number() }),
   handler: async (ctx, args) => {
+    refuseInCoreMode()
     await requireSessionIfGiven(ctx, args.sessionId)
     const admin = await requireAdmin(ctx)
     if (args.userId === admin.userId) {
@@ -301,6 +310,7 @@ export const removeMember = mutation({
   args: { userId: v.string(), sessionId: v.optional(v.string()) },
   returns: v.null(),
   handler: async (ctx, args) => {
+    refuseInCoreMode()
     await requireSessionIfGiven(ctx, args.sessionId)
     const admin = await requireAdmin(ctx)
     if (args.userId === admin.userId) throw new ConvexError('You can’t remove yourself. Ask another admin.')
@@ -360,6 +370,7 @@ export const removeMember = mutation({
 export const removedCleanup = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, { paginationOpts }) => {
+    refuseInCoreMode()
     await requireAdmin(ctx)
     const result = await ctx.db
       .query('removedMembers')
@@ -390,6 +401,7 @@ export const retryCleanup = mutation({
   args: { userId: v.string(), sessionId: v.optional(v.string()) },
   returns: v.object({ queued: v.number(), left: v.number() }),
   handler: async (ctx, args) => {
+    refuseInCoreMode()
     await requireSessionIfGiven(ctx, args.sessionId)
     const admin = await requireAdmin(ctx)
     const record = await ctx.db
@@ -413,6 +425,7 @@ export const revokeInvitation = mutation({
   args: { invitationId: v.id('invitations') },
   returns: v.null(),
   handler: async (ctx, { invitationId }) => {
+    refuseInCoreMode()
     const admin = await requireAdmin(ctx)
     const invitation = await ctx.db.get(invitationId)
     if (!invitation || invitation.acceptedAt) throw new ConvexError('That invitation can’t be revoked.')

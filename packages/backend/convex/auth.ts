@@ -13,6 +13,7 @@ import authConfig from './auth.config'
 import authSchema from './betterAuth/schema'
 import { sha256Hex } from './lib/hash'
 import { currentUserId, SESSION_CHANGED } from './lib/session'
+import { identityMode } from './lib/coreIdentity'
 
 // The URL the app is served from. Set per deployment: `npx convex env set SITE_URL ...`
 const siteUrl = process.env.SITE_URL!
@@ -452,6 +453,9 @@ export function forConvex(
  * Better Auth's settings. Kept apart from `createAuth` so the component's adapter can read
  * them without starting Better Auth.
  */
+/** What Better Auth answers in core mode, where Core signs people in. */
+const coreModeRefusal = () => new APIError('FORBIDDEN', { code: 'CORE_IDENTITY', message: 'Sign in with Trioditis.' })
+
 export const createAuthOptions = (ctx: GenericCtx<DataModel>) => {
   // Better Auth is made afresh for each request (createAuth), so this belongs to one sign-in.
   const signIn: CredentialNote = {}
@@ -525,6 +529,11 @@ export const createAuthOptions = (ctx: GenericCtx<DataModel>) => {
     databaseHooks: {
       session: {
         create: {
+          // Core signs people in (ADR 0016 of the v2 repository, §1): in core mode no Better Auth
+          // session is ever made, whatever the sign-in method (password, passkey, a social one).
+          before: async () => {
+            if (identityMode() === 'core') throw coreModeRefusal()
+          },
           // A password sign-in's session is kept only if the password didn't change while it was
           // being checked (account.fenceNewSession). Thrown before the cookie is set, so the
           // ended session's token never reaches the browser.
@@ -549,6 +558,8 @@ export const createAuthOptions = (ctx: GenericCtx<DataModel>) => {
           // Runs for every new account, however it is created. Sign-up runs in an HTTP
           // action, which can run mutations; nothing else creates accounts.
           before: async (user, endpoint) => {
+            // No local accounts in core mode, the setup token's first admin included.
+            if (identityMode() === 'core') throw coreModeRefusal()
             const token = endpoint?.headers?.get(INVITE_HEADER)
             const decision =
               'runMutation' in ctx

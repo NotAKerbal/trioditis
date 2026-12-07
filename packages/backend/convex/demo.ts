@@ -7,6 +7,7 @@ import { chatViewOf } from './lib/chatView'
 import { sortKey } from './lib/ingest'
 import { refreshLast } from './lib/lastMessage'
 import { bridgedNetworks } from './lib/networks'
+import { identityMode, probeOn } from './lib/coreIdentity'
 import { sealJson } from './lib/seal'
 import { chatKind, envelope, network, sender } from './validators'
 
@@ -177,9 +178,16 @@ const DEMO_CONTACTS = CONTACTS.flatMap((contact) =>
   ).map((name) => ({ ...contact, network: name })),
 )
 
-/** Whether `demo.seedForMe` works here: a demo deployment with no bridge host. */
+/**
+ * Whether `demo.seedForMe` works here: a demo deployment with no bridge host, or a native Messages
+ * check stack (ADR 0016 of the v2 repository, phase 1's slice 1d), where it is phase 2's
+ * connected-account fixture: core mode with the `fixture` test probe, which needs the stack's own
+ * marker and a plain-HTTP loopback Core as well (lib/coreIdentity.ts' probeOn), and which every
+ * normal deploy switches off. A household's install never has it.
+ */
 export function demoEnabled() {
-  return process.env.TRIODITIS_DEMO === '1' && bridgedNetworks().size === 0
+  if (process.env.TRIODITIS_DEMO === '1' && bridgedNetworks().size === 0) return true
+  return identityMode() === 'core' && probeOn('fixture')
 }
 
 function assertDemo() {

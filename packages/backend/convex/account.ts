@@ -20,6 +20,7 @@ import {
   replaceBackup,
 } from './keys'
 import { passwordFields } from './lib/proofFields'
+import { refuseInCoreMode } from './lib/coreIdentity'
 import { identityVersion, issueNonce, proofMessage, refuseProof, takeNonce, verifyEd25519 } from './lib/proof'
 
 // Changing the password, which is two things that must stay in step: the sign-in password
@@ -144,6 +145,7 @@ export const resetInfo = query({
     }),
   ),
   handler: async (ctx, { token }) => {
+    refuseInCoreMode()
     const reset = await openReset(ctx, token)
     if (!reset) return null
     const member = await ctx.db
@@ -191,6 +193,7 @@ export const resetChallenge = mutation({
     v.object({ kind: v.literal('legacy'), sealed: v.string(), expiresAt: v.number() }),
   ),
   handler: async (ctx, { token, signingPublicKey }) => {
+    refuseInCoreMode()
     const reset = await requireReset(ctx, token)
     const member = await memberById(ctx, reset.userId)
     if (!member.identityPublicKey) throw new ConvexError('This account has no key to prove.')
@@ -314,6 +317,7 @@ export const resetPassword = action({
   },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
+    refuseInCoreMode()
     const { userId, expectedRevision } = await ctx.runMutation(internal.account.checkPasswordReset, {
       token: args.token,
       newWrap: args.newWrap,

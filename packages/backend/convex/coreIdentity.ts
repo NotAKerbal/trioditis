@@ -6,6 +6,7 @@ import {
   coreIssuer,
   currentRep,
   leaseOf,
+  PROBE_SUBJECT,
   probeOn,
   redeemStepToken,
   SKEW_MS,
@@ -61,6 +62,8 @@ export const claim = mutation({
     const { tid, sid } = identity as unknown as { tid?: unknown; sid?: unknown }
     if (tid !== c.tid) return refuse('the bearer is not this token')
     if (identity.issuer !== c.iss || identity.subject !== c.sub || sid !== c.sid) return refuse('not the caller')
+    // Core's probe token (`project.sh core-auth-check`) is never anyone's: no member, no lease.
+    if (c.sub === PROBE_SUBJECT) return refuse('reserved subject')
     if (c.rep !== currentRep()) return refuse('restore epoch')
 
     let member = await ctx.db
@@ -226,6 +229,34 @@ export const epoch = internalQuery({
   args: {},
   returns: v.union(v.null(), v.number()),
   handler: async () => currentRep(),
+})
+
+/**
+ * `project.sh core-auth-check` (ADR 0016 of the v2 repository, §5; it replaces `jwks-check` in core
+ * mode): Core's probe token, as the bearer and as the argument, must get through Convex's own
+ * `customJwt` check (the deployment's issuer, audience and `data:` key set) and through Messages'
+ * own verification (`verifySessionToken`), naming the reserved probe subject. Nothing is provisioned
+ * or recorded, and no other function accepts it (`claim` refuses the subject). Says which issuer it
+ * checked against and both epochs, so a deployment whose epoch Core doesn't hold is told apart.
+ */
+export const probe = query({
+  args: { token: v.string() },
+  returns: v.object({ issuer: v.string(), rep: v.union(v.null(), v.number()), tokenRep: v.number() }),
+  handler: async (ctx, { token }) => {
+    const no = (reason: string): never => {
+      throw new ConvexError({ code: 'probeRefused', reason })
+    }
+    const issuer = coreIssuer()
+    if (!issuer) return no('Core identity is off')
+    const identity = await ctx.auth.getUserIdentity()
+    if (!identity) return no('the bearer was refused')
+    const c = await verifySessionToken(token)
+    if ('reason' in c) return no(c.reason)
+    if (c.sub !== PROBE_SUBJECT) return no('not a probe')
+    const { tid } = identity as unknown as { tid?: unknown }
+    if (tid !== c.tid || identity.issuer !== c.iss || identity.subject !== c.sub) return no('not the caller')
+    return { issuer, rep: currentRep(), tokenRep: c.rep }
+  },
 })
 
 /** Step tokens past their end can't be redeemed anyway; their rows go after a margin. */
