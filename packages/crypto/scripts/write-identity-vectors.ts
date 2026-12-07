@@ -14,6 +14,7 @@ import {
   frame,
   historyAssociatedData,
   historyKey,
+  keyId,
   keyPairFromPrivateKey,
   legacyProofPlaintext,
   proofMessage,
@@ -49,6 +50,51 @@ const rotated = seeded('rotated identity')
 const salt = seeded('rotation salt')
 const rotation = { iss: context.iss, userId, from: 1, to: 2 }
 const history = { iss: context.iss, userId, kv: 1, by: 2 }
+
+// The old identity wrapped by the rotated one, and a message sealed to the old identity before the
+// rotation, with fixed nonces and a fixed ephemeral key, so they stay byte for byte the same:
+// `crypto_box_seal` is the ephemeral public key, then `crypto_box_easy` with the nonce BLAKE2b-192
+// of the ephemeral and recipient public keys (libsodium's own construction).
+const historyNonce = seeded('history nonce', 24)
+const historyWrap = {
+  nonce: toBase64Url(historyNonce),
+  ct: toBase64Url(
+    sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
+      identityPrivate,
+      historyAssociatedData(history),
+      null,
+      historyNonce,
+      historyKey(rotated, history),
+    ),
+  ),
+}
+const sealedContext = { kind: 'message', ownerUserId: userId, objectId: 'client-message-0001' } as const
+const contentKey = seeded('content key')
+const contentNonce = seeded('content nonce', 24)
+const ephemeral = sodium.crypto_box_seed_keypair(seeded('ephemeral'))
+const sealedKey = new Uint8Array([
+  ...ephemeral.publicKey,
+  ...sodium.crypto_box_easy(
+    contentKey,
+    sodium.crypto_generichash(24, new Uint8Array([...ephemeral.publicKey, ...identity.publicKey]), null),
+    identity.publicKey,
+    ephemeral.privateKey,
+  ),
+])
+const envelope = {
+  v: 1,
+  nonce: toBase64Url(contentNonce),
+  ct: toBase64Url(
+    sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
+      sodium.from_string('sealed before the rotation'),
+      sodium.from_string(`trioditis/v1/${sealedContext.kind}/${userId}/${sealedContext.objectId}`),
+      null,
+      contentNonce,
+      contentKey,
+    ),
+  ),
+  keys: [{ kid: keyId(identity.publicKey), sk: toBase64Url(sealedKey) }],
+}
 
 const vectors = {
   comment:
@@ -105,6 +151,8 @@ const vectors = {
     context: history,
     associatedData: sodium.to_string(historyAssociatedData(history)),
     keyHex: hex(historyKey(rotated, history)),
+    wrap: { kv: 1, by: 2, publicKey: toBase64Url(identity.publicKey), ...historyWrap },
+    sealed: { context: sealedContext, envelope, plaintext: 'sealed before the rotation' },
   },
 }
 

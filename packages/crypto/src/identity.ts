@@ -12,7 +12,7 @@
 // challenge could (a server that sent a message's sealed content key got it back opened).
 
 import sodium from 'libsodium-wrappers-sumo'
-import { SealError, toBase64Url, type KeyPair } from './index.ts'
+import { fromBase64Url, SealError, toBase64Url, type KeyPair } from './index.ts'
 
 const enc = (text: string) => sodium.from_string(text)
 const NONCE_BYTES = 32
@@ -295,4 +295,40 @@ export function openPrivateKey(wrap: KeyWrap, key: Uint8Array, ad: Uint8Array, p
     throw new SealError('The wrap holds a different key')
   }
   return privateKey
+}
+
+/** One older identity as `keys.history` lists it: version `kv`, wrapped by the identity at `by`. */
+export interface HistoryWrap extends KeyWrap {
+  kv: number
+  by: number
+  publicKey: string
+}
+
+/**
+ * Every older identity `rows` holds, opened from the newest one (`newest`, at version `kv`) back:
+ * each wrap opens with the key the identity after it gives (`historyKey`) and must hold exactly the
+ * public key it names. Newest first. A gap in the chain ends it: what is past the gap is left out.
+ * The caller zeroes the private keys when done with them.
+ */
+export function openHistory(
+  newest: { privateKey: Uint8Array; kv: number },
+  rows: readonly HistoryWrap[],
+  c: { iss: string; userId: string },
+): (KeyPair & { kv: number })[] {
+  const opened: (KeyPair & { kv: number })[] = []
+  let current = newest
+  for (const row of [...rows].sort((a, b) => b.kv - a.kv)) {
+    if (row.by !== current.kv || row.kv >= row.by) break
+    const hc = { iss: c.iss, userId: c.userId, kv: row.kv, by: row.by }
+    const key = historyKey(current.privateKey, hc)
+    try {
+      const publicKey = fromBase64Url(row.publicKey)
+      const privateKey = openPrivateKey(row, key, historyAssociatedData(hc), publicKey)
+      opened.push({ publicKey, privateKey, kv: row.kv })
+      current = { privateKey, kv: row.kv }
+    } finally {
+      sodium.memzero(key)
+    }
+  }
+  return opened
 }

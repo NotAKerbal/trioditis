@@ -17,6 +17,8 @@ import {
   legacyProofPlaintext,
   makeCoreKeySetup,
   makeKeySetup,
+  open,
+  openHistory,
   openLegacyProof,
   openPrivateKey,
   proofMessage,
@@ -269,5 +271,50 @@ describe('rotation and history (slice 1c)', () => {
     expect(() =>
       openPrivateKey(wrap, historyKey(oldPrivate, history.context), ad, fromBase64Url(vectors.identityPublicKey)),
     ).toThrow(SealError)
+  })
+
+  it('reads a message sealed before the rotation with only the newer identity and the history', () => {
+    const { rotation, history } = vectors
+    const newest = { privateKey: fromBase64Url(rotation.newIdentityPrivateKey), kv: 2 }
+    const context = { iss: history.context.iss, userId: history.context.userId }
+    // The vector's wrap and envelope are fixed bytes: any client's port must give the same.
+    const [older, ...rest] = openHistory(newest, [history.wrap], context)
+    expect(rest).toEqual([])
+    expect(older!.kv).toBe(1)
+    expect(toBase64Url(older!.privateKey)).toBe(vectors.identityPrivateKey)
+    expect(sodium.to_string(open(history.sealed.envelope, older!, history.sealed.context))).toBe(
+      history.sealed.plaintext,
+    )
+    // The newer identity alone opens nothing sealed to the older one.
+    expect(() =>
+      open(history.sealed.envelope, keyPairFromPrivateKey(newest.privateKey), history.sealed.context),
+    ).toThrow(SealError)
+    // Another person's, another deployment's or the older identity's own key: nothing.
+    expect(() => openHistory(newest, [history.wrap], { ...context, userId: 'f'.repeat(32) })).toThrow(SealError)
+    expect(() => openHistory(newest, [history.wrap], { ...context, iss: 'https://other.example' })).toThrow(SealError)
+    expect(() => openHistory({ ...newest, privateKey: older!.privateKey }, [history.wrap], context)).toThrow(SealError)
+  })
+
+  it('follows a chain of rotations back, newest first, and stops at a gap', () => {
+    const ids = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()]
+    const c = { iss: 'https://home.example', userId: '0123456789abcdef0123456789abcdef' }
+    const row = (kv: number) => {
+      const hc = { ...c, kv, by: kv + 1 }
+      return {
+        kv,
+        by: kv + 1,
+        publicKey: toBase64Url(ids[kv - 1]!.publicKey),
+        ...sealPrivateKey(ids[kv - 1]!.privateKey, historyKey(ids[kv]!.privateKey, hc), historyAssociatedData(hc)),
+      }
+    }
+    const newest = { privateKey: ids[3]!.privateKey, kv: 4 }
+    const all = openHistory(newest, [row(1), row(3), row(2)], c)
+    expect(all.map((k) => k.kv)).toEqual([3, 2, 1])
+    expect(all.map((k) => toBase64Url(k.privateKey))).toEqual([2, 1, 0].map((i) => toBase64Url(ids[i]!.privateKey)))
+    // Without the row for 2, only 3 opens: 1 is past the gap.
+    expect(openHistory(newest, [row(1), row(3)], c).map((k) => k.kv)).toEqual([3])
+    // A row that names another public key than it holds is refused.
+    const wrong = { ...row(3), publicKey: toBase64Url(ids[0]!.publicKey) }
+    expect(() => openHistory(newest, [wrong], c)).toThrow(SealError)
   })
 })

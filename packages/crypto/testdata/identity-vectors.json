@@ -90,6 +90,32 @@
       "by": 2
     },
     "associatedData": "trioditis/v1/history/https://home.example/0123456789abcdef0123456789abcdef/1/2",
-    "keyHex": "c734db3ef15986de6b654cfffb93ec63ab93216395afa4797da9ce9070185c92"
+    "keyHex": "c734db3ef15986de6b654cfffb93ec63ab93216395afa4797da9ce9070185c92",
+    "wrap": {
+      "kv": 1,
+      "by": 2,
+      "publicKey": "R_HRDNFcTzyDnXhR6pqAlecmcPr0eLAvPY2VBeJpBz8",
+      "nonce": "Wjf36owM83adaPMbnI3l53LDHwZqIYPp",
+      "ct": "kvtadpDrp6HZ2GCuEpAg8S_sGJJiCqUsI3TClr0gpCV8XD7KDXf_pKsHpYwrXIUX"
+    },
+    "sealed": {
+      "context": {
+        "kind": "message",
+        "ownerUserId": "0123456789abcdef0123456789abcdef",
+        "objectId": "client-message-0001"
+      },
+      "envelope": {
+        "v": 1,
+        "nonce": "afv3YOPJhDxarHem0QEKACgU76C5CI76",
+        "ct": "OzkNx5S65ZI1QhoxI22hiHQ6KodGZu55lG4IMDetVUImsGeM4XHpFzr8",
+        "keys": [
+          {
+            "kid": "pbeRGj2kGVrH7kIYFSgafQ",
+            "sk": "Juw6HRnh0U260NXeayk8IV1TPYOVTJS_pqxE1GoMxEeokkJIGDmA4b6ClKAGc9XdQMxy0lfVID0pXQjKfsdaNy_6OSxhsxs73NL-WkfymSE"
+          }
+        ]
+      },
+      "plaintext": "sealed before the rotation"
+    }
   }
 }
