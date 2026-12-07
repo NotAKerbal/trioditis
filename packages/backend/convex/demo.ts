@@ -1,10 +1,10 @@
 import { ConvexError, v } from 'convex/values'
 import type { MessagePlaintext, Network } from '@trioditis/core'
 import { internal } from './_generated/api'
-import { action, internalMutation, type MutationCtx } from './_generated/server'
+import { action, internalMutation, internalQuery, type MutationCtx } from './_generated/server'
 import { requireSessionIfGiven, requireUserId } from './lib/session'
 import { chatViewOf } from './lib/chatView'
-import { sortKey } from './lib/ingest'
+import { applyEvent, sortKey } from './lib/ingest'
 import { refreshLast } from './lib/lastMessage'
 import { bridgedNetworks } from './lib/networks'
 import { identityMode, probeOn } from './lib/coreIdentity'
@@ -472,5 +472,153 @@ export const seedForMe = action({
       })
     }
     return { seeded: true }
+  },
+})
+
+// Phase 2's live fixture (ADR 0016 of the v2 repository): what a bridge host would deliver to the
+// person's fixture chats, through ingest's own path (unread counts, the chat's order and preview
+// move as they would), so the native inbox's live updates, paging and rendering can be checked on a
+// check stack. Only there: core mode with the `fixture` probe (lib/coreIdentity.ts' probeOn needs
+// the stack's marker and a plain-HTTP loopback Core too), never a demo deployment or a household.
+
+/** The most events one `deliver` takes. */
+const MAX_DELIVERY = 200
+/** The most events one mutation applies. */
+const DELIVERY_BATCH = 50
+
+export function fixtureOn() {
+  return identityMode() === 'core' && probeOn('fixture')
+}
+
+function assertFixture() {
+  if (!fixtureOn()) throw new ConvexError('The fixture is only available on a check stack.')
+}
+
+const delivery = v.union(
+  v.object({
+    type: v.literal('message'),
+    portalId: v.string(),
+    eventId: v.string(),
+    networkTs: v.number(),
+    /** The sender's ghost ID; the person themself when absent. */
+    from: v.optional(v.string()),
+    /** The message's plaintext, sealed here to the person's identity as a bridge host seals it. */
+    plaintext: v.any(),
+  }),
+  v.object({
+    type: v.literal('edit'),
+    portalId: v.string(),
+    eventId: v.string(),
+    targetEventId: v.string(),
+    networkTs: v.number(),
+    from: v.optional(v.string()),
+    plaintext: v.any(),
+  }),
+  v.object({
+    type: v.literal('redaction'),
+    portalId: v.string(),
+    targetEventId: v.string(),
+    networkTs: v.number(),
+    from: v.optional(v.string()),
+  }),
+)
+
+/** The person's identity public key, for sealing what `deliver` is given. */
+export const fixtureRecipient = internalQuery({
+  args: { userId: v.string() },
+  returns: v.union(v.null(), v.string()),
+  handler: async (ctx, { userId }) => {
+    assertFixture()
+    const member = await ctx.db
+      .query('members')
+      .withIndex('by_userId', (q) => q.eq('userId', userId))
+      .unique()
+    return member?.identityPublicKey ?? null
+  },
+})
+
+const sealedDelivery = v.union(
+  v.object({
+    type: v.literal('message'),
+    portalId: v.string(),
+    eventId: v.string(),
+    networkTs: v.number(),
+    sender,
+    sealed: envelope,
+  }),
+  v.object({
+    type: v.literal('edit'),
+    portalId: v.string(),
+    eventId: v.string(),
+    targetEventId: v.string(),
+    networkTs: v.number(),
+    sender,
+    sealed: envelope,
+  }),
+  v.object({
+    type: v.literal('redaction'),
+    portalId: v.string(),
+    targetEventId: v.string(),
+    networkTs: v.number(),
+    sender,
+  }),
+)
+
+/** Applies sealed events to the person's own fixture chats, as ingest applies a bridge host's. */
+export const applyDelivered = internalMutation({
+  args: { userId: v.string(), events: v.array(sealedDelivery) },
+  returns: v.null(),
+  handler: async (ctx, { userId, events }) => {
+    assertFixture()
+    const chats = await ctx.db
+      .query('chats')
+      .withIndex('by_portal', (q) => q.eq('userId', userId))
+      .take(100)
+    for (const event of events) {
+      const chat = chats.find((c) => c.portalId === event.portalId && c.loginId === loginIdFor(userId))
+      if (!chat) throw new ConvexError('That fixture chat doesn’t exist.')
+      const base = { seq: 0, userId, loginId: chat.loginId, at: Date.now() }
+      await applyEvent(
+        ctx,
+        event.type === 'redaction'
+          ? { ...base, ...event }
+          : event.type === 'edit'
+            ? { ...base, ...event }
+            : { ...base, ...event, historical: false },
+        { network: chat.network, hostId: 'fixture' },
+      )
+    }
+    return null
+  },
+})
+
+/**
+ * Delivers messages, edits and deletions to the person's fixture chats (`seedForMe` first), as
+ * a bridge host would: each plaintext sealed to the person's identity, then applied by ingest.
+ */
+export const deliver = action({
+  args: { events: v.array(delivery) },
+  returns: v.object({ delivered: v.number() }),
+  handler: async (ctx, { events }) => {
+    assertFixture()
+    if (events.length > MAX_DELIVERY) throw new ConvexError(`At most ${MAX_DELIVERY} events at once.`)
+    const userId = await requireUserId(ctx)
+    const publicKey = await ctx.runQuery(internal.demo.fixtureRecipient, { userId })
+    if (!publicKey) throw new ConvexError('Set up your key first (keys.setup), then deliver.')
+    const seal = (value: unknown, objectId: string) =>
+      sealJson(value, [publicKey], { kind: 'message', ownerUserId: userId, objectId })
+    const sealed = events.map((event) => {
+      const sender = event.from === undefined ? ({ self: true } as const) : { ghostId: event.from }
+      if (event.type === 'redaction') {
+        const { from: _from, ...rest } = event
+        return { ...rest, sender }
+      }
+      const { from: _from, plaintext, ...rest } = event
+      return { ...rest, sender, sealed: seal(plaintext, event.eventId) }
+    })
+    for (let i = 0; i < sealed.length; i += DELIVERY_BATCH) {
+      await ctx.runMutation(internal.demo.applyDelivered, { userId, events: sealed.slice(i, i + DELIVERY_BATCH) })
+    }
+    return { delivered: events.length }
   },
 })
