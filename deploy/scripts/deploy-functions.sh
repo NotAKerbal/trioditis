@@ -42,6 +42,19 @@ export TRIODITIS_VERSION
 if [ "${TRIODITIS_IDENTITY:-local}" = core ]; then
   core_names='TRIODITIS_IDENTITY TRIODITIS_CORE_ISSUER TRIODITIS_CORE_JWKS TRIODITIS_CORE_STEP_JWKS
     TRIODITIS_RESTORE_EPOCH'
+  # deploy/.env holds each key set as base64 JSON (a literal value: deploy/scripts/env.sh); the
+  # functions take a data: URI.
+  for name in TRIODITIS_CORE_JWKS TRIODITIS_CORE_STEP_JWKS; do
+    value=$(printenv "$name" || true)
+    case "$value" in
+      '' | data:*) ;;
+      *[!A-Za-z0-9+/=]*)
+        echo "deploy-functions: $name isn't base64" >&2
+        exit 1
+        ;;
+      *) export "$name=data:application/json;base64,$value" ;;
+    esac
+  done
 else
   TRIODITIS_IDENTITY=local
   TRIODITIS_CORE_ISSUER=https://core-identity-off.invalid

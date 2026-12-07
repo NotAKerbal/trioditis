@@ -26,7 +26,12 @@ state=/state
 shift # convex
 case "$1 $2" in
   'env list') [ -f "$state/list-fails" ] && exit 1; cat "$state/names" ;;
-  'env set') echo "set $(sed 's/=.*//' | tr '\n' ' ')" >>"$state/calls" ;;
+  'env set')
+    input=$(cat)
+    echo "set $(printf '%s\n' "$input" | sed 's/=.*//' | tr '\n' ' ')" >>"$state/calls"
+    # Only the key sets' form, never a value.
+    printf '%s\n' "$input" | sed -n 's/^\(TRIODITIS_CORE_[A-Z_]*JWKS\)=data:application\/json;base64,.*/\1 uri/p' >>"$state/calls"
+    ;;
   'env remove') echo "remove $3" >>"$state/calls" ;;
   *) echo "$1" >>"$state/calls" ;;
 esac
@@ -74,6 +79,14 @@ status=$(run 'TRIODITIS_TEST_PROBES TRIODITIS_TEST_STACK' "$core")
 [ "$status" = 0 ] && has 'remove TRIODITIS_TEST_PROBES' && has 'remove TRIODITIS_TEST_STACK' &&
   ! calls | grep '^set ' | grep -q 'TRIODITIS_TEST_' && check ok "in Core mode too, from the job's environment" ||
   check fail "in Core mode too, from the job's environment"
+
+# The key sets as deploy/.env holds them (base64 JSON, a literal value) reach the functions as
+# data: URIs; a data: URI as a test stack sets it passes as it is; anything else stops the job.
+status=$(run '' "-e TRIODITIS_IDENTITY=core -e TRIODITIS_CORE_ISSUER=https://home.example.com -e TRIODITIS_CORE_JWKS=eyJrZXlzIjpbXX0= -e TRIODITIS_CORE_STEP_JWKS=data:application/json;base64,eyJrZXlzIjpbXX0= -e TRIODITIS_RESTORE_EPOCH=3")
+[ "$status" = 0 ] && has 'TRIODITIS_CORE_JWKS uri' && has 'TRIODITIS_CORE_STEP_JWKS uri' &&
+  check ok "Core's key sets reach the functions as data: URIs" || check fail "Core's key sets reach the functions as data: URIs"
+status=$(run '' "-e TRIODITIS_IDENTITY=core -e TRIODITIS_CORE_ISSUER=https://home.example.com -e TRIODITIS_CORE_JWKS=not;base64 -e TRIODITIS_CORE_STEP_JWKS=eyJ9 -e TRIODITIS_RESTORE_EPOCH=3")
+[ "$status" = 1 ] && ! has deploy && check ok "a key set that isn't base64 stops the job" || check fail "a key set that isn't base64 stops the job"
 
 # Nothing set: nothing removed.
 run 'SITE_URL' '' >/dev/null

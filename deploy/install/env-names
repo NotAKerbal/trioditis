@@ -56,3 +56,13 @@ UPDATE_BACKUP_DIR
 RESTORE_PENDING
 # The last restore's ID, kept for good: each bridge host settles a restored queue once per ID.
 RESTORE_ID
+# Core identity (ADR 0016 of the v2 repository, §5), written by a Trioditis install's project.sh,
+# never by install.sh: core (Core signs people in), Core's issuer, and its two public key sets as
+# base64 JSON (deploy-functions.sh makes each a data: URI). A backup keeps them; the next prepare
+# writes the household's current ones again. TRIODITIS_RESTORE_EPOCH, beside them, is never in a
+# backup (deploy/trioditis leaves it out like the private keys, and a restore keeps the install's
+# own), so a restore can't take the epoch back.
+TRIODITIS_IDENTITY
+TRIODITIS_CORE_ISSUER
+TRIODITIS_CORE_JWKS
+TRIODITIS_CORE_STEP_JWKS

@@ -6,7 +6,9 @@
 # see docs/deploy.md. For a server another one manages (docs/deploy.md, Managed by another
 # server): `hold [--check]` and `start-bridges` (the bridge hold), `fence` (deploy/install/fence.sh),
 # `update --to <commit> ...`
-# (deploy/install/update.sh), `jwks-check`, `backup-check <backup>` and `config --all-profiles`.
+# (deploy/install/update.sh), `jwks-check`, `backup-check <backup>` and `config --all-profiles`;
+# for Core identity (ADR 0016 of the v2 repository), `core-auth-check`, `admin-call` and
+# `epoch-sync`.
 #
 # What backup guards against (docs/deploy.md, Backup): the operator's mistakes, a second
 # trioditis command at the same time, other Compose projects on the same Docker, interrupts,
@@ -233,6 +235,18 @@ private_keys='BRIDGE_PRIVATE_KEY|AGENT_ACCESS_PRIVATE_KEY|BACKUP_KEY'
 key_names='BRIDGE_PUBLIC_KEY BRIDGE_PRIVATE_KEY AGENT_ACCESS_PUBLIC_KEY AGENT_ACCESS_PRIVATE_KEY BACKUP_KEY'
 # The value of $1 in checked text $2.
 value_in() { printf '%s\n' "$2" | env_value "$1"; }
+# backend_post PATH: POSTs to the backend's own API inside its container (http://localhost:3210),
+# with stdin's first line as the Authorization header's value and the rest as the JSON body;
+# prints the answer (an error's body too), and fails when curl does or the status is 400 or more.
+# The header goes
+# to curl as its configuration on a descriptor of its own, so no credential is ever an argument.
+backend_post() {
+  # shellcheck disable=SC2016 # expanded in the container
+  compose exec -T backend sh -c 'IFS= read -r auth && exec curl -sS --fail-with-body --max-time 60 -K /dev/fd/3 \
+    -H "Content-Type: application/json" --data-binary @- "http://localhost:3210$1" 3<<EOF
+header = "Authorization: $auth"
+EOF' sh "$1"
+}
 # Reads deploy/.env (a regular file, not a link) once, into $env_text, and checks its form;
 # refuses, naming the bad lines, if it isn't the one form.
 read_env() {
@@ -526,7 +540,8 @@ case "${1:-}" in
     kept=0
     : >"$plain/secrets.env"
     for name in $present; do
-      case "$name" in BRIDGE_PRIVATE_KEY | AGENT_ACCESS_PRIVATE_KEY | BACKUP_KEY) continue ;; esac
+      # The restore epoch is the install's, never a backup's (ADR 0016 of the v2 repository, §3).
+      case "$name" in BRIDGE_PRIVATE_KEY | AGENT_ACCESS_PRIVATE_KEY | BACKUP_KEY | TRIODITIS_RESTORE_EPOCH) continue ;; esac
       case "$allowed" in *" $name "*) ;; *) left_out="$left_out $name" && continue ;; esac
       value=$(env_value "$name" <"$snapshot") || copy_failed
       printf '%s=%s\n' "$name" "$value" >>"$plain/secrets.env" || copy_failed
@@ -1327,6 +1342,71 @@ BACKUP_KEY=$backup_key"
     done
     echo "jwks-check: the backend couldn't fetch the sign-in keys from $public_url (last: HTTP $status)." >&2
     exit 1
+    ;;
+  core-auth-check)
+    # Core identity's sign-in check (ADR 0016 of the v2 repository, §5), which replaces jwks-check
+    # when deploy/.env sets TRIODITIS_IDENTITY=core: the backend checks Core's probe token, given on
+    # stdin (never an argument), through Convex's customJwt and its own verification
+    # (coreIdentity.probe), so it fails when the deployment's issuer, key sets or code don't take
+    # Core's tokens. Prints the issuer it checked against and both epochs; never the token.
+    [ $# -eq 1 ] || { echo "Usage: deploy/trioditis core-auth-check <token on stdin>" >&2; exit 2; }
+    check_env_text
+    [ "$(value_in TRIODITIS_IDENTITY "$env_text")" = core ] ||
+      { echo "core-auth-check: deploy/.env doesn't set TRIODITIS_IDENTITY=core." >&2; exit 1; }
+    token=''
+    IFS= read -r token || true
+    case "$token" in '' | *[!A-Za-z0-9._-]*) echo "core-auth-check: no token on stdin." >&2; exit 2 ;; esac
+    answer=$(printf 'Bearer %s\n{"path":"coreIdentity:probe","args":{"token":"%s"},"format":"json"}' "$token" "$token" |
+      backend_post /api/query) || true
+    unset token
+    case "$answer" in
+      *'"status":"success"'*)
+        issuer=$(printf '%s' "$answer" | sed -n 's/.*"issuer":"\([^"]*\)".*/\1/p')
+        rep=$(printf '%s' "$answer" | sed -n 's/.*"rep":\([0-9a-z]*\).*/\1/p')
+        token_rep=$(printf '%s' "$answer" | sed -n 's/.*"tokenRep":\([0-9]*\).*/\1/p')
+        echo "core-auth-check: the backend took Core's probe token (issuer $issuer; epoch: Messages $rep, Core $token_rep)."
+        exit 0
+        ;;
+    esac
+    reason=$(printf '%s' "$answer" | sed -n 's/.*"reason":"\([^"]*\)".*/\1/p')
+    echo "core-auth-check: the backend refused Core's probe token (${reason:-no answer})." >&2
+    exit 1
+    ;;
+  admin-call)
+    # One of this install's functions, run with its admin key (project.sh's restore epoch runner,
+    # ADR 0016 of the v2 repository, §3): admin-call query|mutation <module:function>, the arguments
+    # as JSON on stdin. Prints Convex's answer, as JSON, and fails unless it's a success. The admin
+    # key reaches curl only through a descriptor inside the backend's container, never an argument.
+    [ $# -eq 3 ] || { echo "Usage: deploy/trioditis admin-call query|mutation <module:function> <arguments on stdin>" >&2; exit 2; }
+    case "$2" in query | mutation) ;; *) echo "admin-call: query or mutation, not $2." >&2; exit 2 ;; esac
+    case "$3" in *[!A-Za-z0-9_:/]* | '') echo "admin-call: $3 isn't a function's path." >&2; exit 2 ;; esac
+    check_env_text
+    admin_key=$(value_in CONVEX_ADMIN_KEY "$env_text")
+    [ -n "$admin_key" ] || { echo "deploy/.env has no CONVEX_ADMIN_KEY." >&2; exit 1; }
+    call_args=$(cat)
+    [ -n "$call_args" ] || call_args='{}'
+    answer=$(printf 'Convex %s\n{"path":"%s","args":%s,"format":"json"}' "$admin_key" "$3" "$call_args" |
+      backend_post "/api/$2") || true
+    unset admin_key call_args
+    printf '%s\n' "$answer"
+    case "$answer" in *'"status":"success"'*) exit 0 ;; *) exit 1 ;; esac
+    ;;
+  epoch-sync)
+    # The running backend's TRIODITIS_RESTORE_EPOCH set to deploy/.env's (project.sh writes it there
+    # first: ADR 0016 of the v2 repository, §3, step 4), at once, without a deploy. The functions
+    # read it on their next call; `admin-call query coreIdentity:epoch` says when they do.
+    [ $# -eq 1 ] || { echo "Usage: deploy/trioditis epoch-sync" >&2; exit 2; }
+    check_env_text
+    rep=$(value_in TRIODITIS_RESTORE_EPOCH "$env_text")
+    case "$rep" in '' | *[!0-9]* | 0*) echo "epoch-sync: deploy/.env has no restore epoch." >&2; exit 1 ;; esac
+    admin_key=$(value_in CONVEX_ADMIN_KEY "$env_text")
+    [ -n "$admin_key" ] || { echo "deploy/.env has no CONVEX_ADMIN_KEY." >&2; exit 1; }
+    status=0
+    printf 'Convex %s\n{"changes":[{"name":"TRIODITIS_RESTORE_EPOCH","value":"%s"}]}' "$admin_key" "$rep" |
+      backend_post /api/update_environment_variables >/dev/null || status=$?
+    unset admin_key
+    [ "$status" = 0 ] || { echo "epoch-sync: the backend didn't take epoch $rep." >&2; exit 1; }
+    echo "epoch-sync: the backend's restore epoch is $rep."
     ;;
   backup-check)
     # Whether a backup opens with this install's BACKUP_KEY: its settings are decrypted (in
