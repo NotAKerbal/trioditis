@@ -191,7 +191,9 @@
           "login_failed",
           "internal",
           "not_found",
-          "invalid_identifier"
+          "invalid_identifier",
+          "trust_unavailable",
+          "unbound"
         ]
       }
     },
@@ -224,7 +226,9 @@
           "login_failed",
           "internal",
           "not_found",
-          "invalid_identifier"
+          "invalid_identifier",
+          "trust_unavailable",
+          "unbound"
         ]
       },
       "maxSealedBytes": 8192
@@ -262,7 +266,9 @@
           "login_failed",
           "internal",
           "not_found",
-          "invalid_identifier"
+          "invalid_identifier",
+          "trust_unavailable",
+          "unbound"
         ]
       }
     },
@@ -296,7 +302,9 @@
           "login_failed",
           "internal",
           "not_found",
-          "invalid_identifier"
+          "invalid_identifier",
+          "trust_unavailable",
+          "unbound"
         ]
       }
     },

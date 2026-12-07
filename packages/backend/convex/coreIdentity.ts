@@ -232,6 +232,22 @@ export const epoch = internalQuery({
 })
 
 /**
+ * Whether any member has a Core identity: someone has opened native Messages here. A v2 install's
+ * `project.sh trust-init` (ADR 0016 of the v2 repository, phase 3 plan, gap 15) mints the bridge
+ * trust marker only when none has, so a restored database (which holds its Core members) never
+ * passes for a new install. Read with the admin key (`deploy/trioditis admin-call`).
+ */
+export const anyCoreMember = internalQuery({
+  args: {},
+  returns: v.boolean(),
+  handler: async (ctx) =>
+    (await ctx.db
+      .query('members')
+      .withIndex('by_identity', (q) => q.gt('identityIssuer', ''))
+      .first()) !== null,
+})
+
+/**
  * `project.sh core-auth-check` (ADR 0016 of the v2 repository, §5; it replaces `jwks-check` in core
  * mode): Core's probe token, as the bearer and as the argument, must get through Convex's own
  * `customJwt` check (the deployment's issuer, audience and `data:` key set) and through Messages'

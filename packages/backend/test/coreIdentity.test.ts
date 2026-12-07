@@ -165,6 +165,18 @@ const actionArgs = {
 }
 const signedOut = /signed out/
 
+describe('anyCoreMember (trust-init, phase 3 slice 3a)', () => {
+  it('says whether anyone has opened native Messages here', async () => {
+    const t = setup()
+    expect(await t.query(internal.coreIdentity.anyCoreMember, {})).toBe(false)
+    // A member of Messages' own accounts isn't one.
+    await t.run((ctx) => ctx.db.insert('members', { userId: 'f'.repeat(32), role: 'member', createdAt: Date.now() }))
+    expect(await t.query(internal.coreIdentity.anyCoreMember, {})).toBe(false)
+    await signInCore(t, keys, person())
+    expect(await t.query(internal.coreIdentity.anyCoreMember, {})).toBe(true)
+  })
+})
+
 describe('the bearer binding', () => {
   it('lets only a token claim verified reach anything, even with a live lease’s sub and sid', async () => {
     const t = setup()

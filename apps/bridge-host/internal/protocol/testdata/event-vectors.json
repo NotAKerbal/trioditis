@@ -1259,6 +1259,14 @@
                 {
                   "type": "literal",
                   "value": "invalid_identifier"
+                },
+                {
+                  "type": "literal",
+                  "value": "trust_unavailable"
+                },
+                {
+                  "type": "literal",
+                  "value": "unbound"
                 }
               ]
             },
@@ -1383,6 +1391,14 @@
                 {
                   "type": "literal",
                   "value": "invalid_identifier"
+                },
+                {
+                  "type": "literal",
+                  "value": "trust_unavailable"
+                },
+                {
+                  "type": "literal",
+                  "value": "unbound"
                 }
               ]
             },
@@ -1737,6 +1753,14 @@
                       {
                         "type": "literal",
                         "value": "invalid_identifier"
+                      },
+                      {
+                        "type": "literal",
+                        "value": "trust_unavailable"
+                      },
+                      {
+                        "type": "literal",
+                        "value": "unbound"
                       }
                     ]
                   },
@@ -1877,6 +1901,14 @@
                 {
                   "type": "literal",
                   "value": "invalid_identifier"
+                },
+                {
+                  "type": "literal",
+                  "value": "trust_unavailable"
+                },
+                {
+                  "type": "literal",
+                  "value": "unbound"
                 }
               ]
             },
@@ -2813,7 +2845,7 @@
         "type": "chatStarted",
         "requestId": "requestId-1",
         "portalId": "portalId-1",
-        "error": "invalid_identifier"
+        "error": "unbound"
       }
     },
     {
@@ -2984,6 +3016,32 @@
       }
     },
     {
+      "name": "chatStarted with error \"trust_unavailable\"",
+      "event": {
+        "seq": 1,
+        "userId": "userId-1",
+        "loginId": "loginId-1",
+        "at": 1,
+        "type": "chatStarted",
+        "requestId": "requestId-1",
+        "portalId": "portalId-1",
+        "error": "trust_unavailable"
+      }
+    },
+    {
+      "name": "chatStarted with error \"unbound\"",
+      "event": {
+        "seq": 1,
+        "userId": "userId-1",
+        "loginId": "loginId-1",
+        "at": 1,
+        "type": "chatStarted",
+        "requestId": "requestId-1",
+        "portalId": "portalId-1",
+        "error": "unbound"
+      }
+    },
+    {
       "name": "loginState with every field",
       "event": {
         "seq": 1,
@@ -2992,7 +3050,7 @@
         "at": 1,
         "type": "loginState",
         "state": "LOGGED_OUT",
-        "error": "invalid_identifier",
+        "error": "unbound",
         "sealed": {
           "v": 1,
           "nonce": "QIx2mj1ifMiixYse34WhZwiQZ1t5iyyb",
@@ -3026,7 +3084,7 @@
         "at": 1,
         "type": "loginState",
         "state": "CONNECTING",
-        "error": "invalid_identifier",
+        "error": "unbound",
         "sealed": {
           "v": 1,
           "nonce": "QIx2mj1ifMiixYse34WhZwiQZ1t5iyyb",
@@ -3049,7 +3107,7 @@
         "at": 1,
         "type": "loginState",
         "state": "CONNECTED",
-        "error": "invalid_identifier",
+        "error": "unbound",
         "sealed": {
           "v": 1,
           "nonce": "QIx2mj1ifMiixYse34WhZwiQZ1t5iyyb",
@@ -3072,7 +3130,7 @@
         "at": 1,
         "type": "loginState",
         "state": "TRANSIENT_DISCONNECT",
-        "error": "invalid_identifier",
+        "error": "unbound",
         "sealed": {
           "v": 1,
           "nonce": "QIx2mj1ifMiixYse34WhZwiQZ1t5iyyb",
@@ -3095,7 +3153,7 @@
         "at": 1,
         "type": "loginState",
         "state": "BAD_CREDENTIALS",
-        "error": "invalid_identifier",
+        "error": "unbound",
         "sealed": {
           "v": 1,
           "nonce": "QIx2mj1ifMiixYse34WhZwiQZ1t5iyyb",
@@ -3118,7 +3176,7 @@
         "at": 1,
         "type": "loginState",
         "state": "UNKNOWN_ERROR",
-        "error": "invalid_identifier",
+        "error": "unbound",
         "sealed": {
           "v": 1,
           "nonce": "QIx2mj1ifMiixYse34WhZwiQZ1t5iyyb",
@@ -3141,7 +3199,7 @@
         "at": 1,
         "type": "loginState",
         "state": "LOGGED_OUT",
-        "error": "invalid_identifier",
+        "error": "unbound",
         "sealed": {
           "v": 1,
           "nonce": "QIx2mj1ifMiixYse34WhZwiQZ1t5iyyb",
@@ -3432,6 +3490,52 @@
       }
     },
     {
+      "name": "loginState with error \"trust_unavailable\"",
+      "event": {
+        "seq": 1,
+        "userId": "userId-1",
+        "loginId": "loginId-1",
+        "at": 1,
+        "type": "loginState",
+        "state": "LOGGED_OUT",
+        "error": "trust_unavailable",
+        "sealed": {
+          "v": 1,
+          "nonce": "QIx2mj1ifMiixYse34WhZwiQZ1t5iyyb",
+          "ct": "x4Fp-6nXwjPcTpc0M1nkcMSNf-x_urwUfR4MhC7VJpqiiRmLTmNVpld0B-0",
+          "keys": [
+            {
+              "kid": "caJ9SqafPhGrnd3c6GWTtQ",
+              "sk": "TlcSVHuczR0KamHtDRLgx-AbcFksrW8QlUd8wiOERn-qQ4d4hyvJripCfvjtBElJYud3F9J-2YZAMRklIEDR4y-dZeR_idrPCNgHBoK96fE"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "loginState with error \"unbound\"",
+      "event": {
+        "seq": 1,
+        "userId": "userId-1",
+        "loginId": "loginId-1",
+        "at": 1,
+        "type": "loginState",
+        "state": "LOGGED_OUT",
+        "error": "unbound",
+        "sealed": {
+          "v": 1,
+          "nonce": "QIx2mj1ifMiixYse34WhZwiQZ1t5iyyb",
+          "ct": "x4Fp-6nXwjPcTpc0M1nkcMSNf-x_urwUfR4MhC7VJpqiiRmLTmNVpld0B-0",
+          "keys": [
+            {
+              "kid": "caJ9SqafPhGrnd3c6GWTtQ",
+              "sk": "TlcSVHuczR0KamHtDRLgx-AbcFksrW8QlUd8wiOERn-qQ4d4hyvJripCfvjtBElJYud3F9J-2YZAMRklIEDR4y-dZeR_idrPCNgHBoK96fE"
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "loginStep with every field",
       "event": {
         "seq": 1,
@@ -3473,7 +3577,7 @@
           },
           "loginId": "loginId-1",
           "afterCancel": true,
-          "error": "invalid_identifier"
+          "error": "unbound"
         }
       }
     },
@@ -3534,7 +3638,7 @@
           },
           "loginId": "loginId-1",
           "afterCancel": true,
-          "error": "invalid_identifier"
+          "error": "unbound"
         }
       }
     },
@@ -3580,7 +3684,7 @@
           },
           "loginId": "loginId-1",
           "afterCancel": true,
-          "error": "invalid_identifier"
+          "error": "unbound"
         }
       }
     },
@@ -3626,7 +3730,7 @@
           },
           "loginId": "loginId-1",
           "afterCancel": true,
-          "error": "invalid_identifier"
+          "error": "unbound"
         }
       }
     },
@@ -3672,7 +3776,7 @@
           },
           "loginId": "loginId-1",
           "afterCancel": true,
-          "error": "invalid_identifier"
+          "error": "unbound"
         }
       }
     },
@@ -3718,7 +3822,7 @@
           },
           "loginId": "loginId-1",
           "afterCancel": true,
-          "error": "invalid_identifier"
+          "error": "unbound"
         }
       }
     },
@@ -3764,7 +3868,7 @@
           },
           "loginId": "loginId-1",
           "afterCancel": true,
-          "error": "invalid_identifier"
+          "error": "unbound"
         }
       }
     },
@@ -3810,7 +3914,7 @@
           },
           "loginId": "loginId-1",
           "afterCancel": true,
-          "error": "invalid_identifier"
+          "error": "unbound"
         }
       }
     },
@@ -3856,7 +3960,7 @@
           },
           "loginId": "loginId-1",
           "afterCancel": true,
-          "error": "invalid_identifier"
+          "error": "unbound"
         }
       }
     },
@@ -3902,7 +4006,7 @@
           },
           "loginId": "loginId-1",
           "afterCancel": true,
-          "error": "invalid_identifier"
+          "error": "unbound"
         }
       }
     },
@@ -3948,7 +4052,7 @@
           },
           "loginId": "loginId-1",
           "afterCancel": true,
-          "error": "invalid_identifier"
+          "error": "unbound"
         }
       }
     },
@@ -4505,6 +4609,98 @@
       }
     },
     {
+      "name": "loginStep with step.error \"trust_unavailable\"",
+      "event": {
+        "seq": 1,
+        "userId": "userId-1",
+        "loginId": "loginId-1",
+        "at": 1,
+        "type": "loginStep",
+        "loginSessionId": "loginSessionId-1",
+        "step": {
+          "stepId": "stepId-1",
+          "type": "error",
+          "instructions": "instructions-1",
+          "display": {
+            "type": "nothing",
+            "data": "data-1",
+            "expiresAt": 1
+          },
+          "expiresAt": 1,
+          "fields": [
+            {
+              "id": "id-1",
+              "type": "type-1",
+              "name": "name-1",
+              "description": "description-1",
+              "pattern": "pattern-1"
+            }
+          ],
+          "cookies": {
+            "url": "url-1",
+            "userAgent": "userAgent-1",
+            "fields": [
+              {
+                "id": "id-1",
+                "required": true
+              }
+            ],
+            "browser": true,
+            "hidden": true
+          },
+          "loginId": "loginId-1",
+          "afterCancel": true,
+          "error": "trust_unavailable"
+        }
+      }
+    },
+    {
+      "name": "loginStep with step.error \"unbound\"",
+      "event": {
+        "seq": 1,
+        "userId": "userId-1",
+        "loginId": "loginId-1",
+        "at": 1,
+        "type": "loginStep",
+        "loginSessionId": "loginSessionId-1",
+        "step": {
+          "stepId": "stepId-1",
+          "type": "error",
+          "instructions": "instructions-1",
+          "display": {
+            "type": "nothing",
+            "data": "data-1",
+            "expiresAt": 1
+          },
+          "expiresAt": 1,
+          "fields": [
+            {
+              "id": "id-1",
+              "type": "type-1",
+              "name": "name-1",
+              "description": "description-1",
+              "pattern": "pattern-1"
+            }
+          ],
+          "cookies": {
+            "url": "url-1",
+            "userAgent": "userAgent-1",
+            "fields": [
+              {
+                "id": "id-1",
+                "required": true
+              }
+            ],
+            "browser": true,
+            "hidden": true
+          },
+          "loginId": "loginId-1",
+          "afterCancel": true,
+          "error": "unbound"
+        }
+      }
+    },
+    {
       "name": "sendStatus with every field",
       "event": {
         "seq": 1,
@@ -4515,7 +4711,7 @@
         "clientMessageId": "clientMessageId-1",
         "status": "unknown",
         "eventId": "eventId-1",
-        "error": "invalid_identifier"
+        "error": "unbound"
       }
     },
     {
@@ -4541,7 +4737,7 @@
         "clientMessageId": "clientMessageId-1",
         "status": "submitted",
         "eventId": "eventId-1",
-        "error": "invalid_identifier"
+        "error": "unbound"
       }
     },
     {
@@ -4555,7 +4751,7 @@
         "clientMessageId": "clientMessageId-1",
         "status": "sent",
         "eventId": "eventId-1",
-        "error": "invalid_identifier"
+        "error": "unbound"
       }
     },
     {
@@ -4569,7 +4765,7 @@
         "clientMessageId": "clientMessageId-1",
         "status": "delivered",
         "eventId": "eventId-1",
-        "error": "invalid_identifier"
+        "error": "unbound"
       }
     },
     {
@@ -4583,7 +4779,7 @@
         "clientMessageId": "clientMessageId-1",
         "status": "read",
         "eventId": "eventId-1",
-        "error": "invalid_identifier"
+        "error": "unbound"
       }
     },
     {
@@ -4597,7 +4793,7 @@
         "clientMessageId": "clientMessageId-1",
         "status": "failed",
         "eventId": "eventId-1",
-        "error": "invalid_identifier"
+        "error": "unbound"
       }
     },
     {
@@ -4611,7 +4807,7 @@
         "clientMessageId": "clientMessageId-1",
         "status": "unknown",
         "eventId": "eventId-1",
-        "error": "invalid_identifier"
+        "error": "unbound"
       }
     },
     {
@@ -4780,6 +4976,34 @@
         "status": "unknown",
         "eventId": "eventId-1",
         "error": "invalid_identifier"
+      }
+    },
+    {
+      "name": "sendStatus with error \"trust_unavailable\"",
+      "event": {
+        "seq": 1,
+        "userId": "userId-1",
+        "loginId": "loginId-1",
+        "at": 1,
+        "type": "sendStatus",
+        "clientMessageId": "clientMessageId-1",
+        "status": "unknown",
+        "eventId": "eventId-1",
+        "error": "trust_unavailable"
+      }
+    },
+    {
+      "name": "sendStatus with error \"unbound\"",
+      "event": {
+        "seq": 1,
+        "userId": "userId-1",
+        "loginId": "loginId-1",
+        "at": 1,
+        "type": "sendStatus",
+        "clientMessageId": "clientMessageId-1",
+        "status": "unknown",
+        "eventId": "eventId-1",
+        "error": "unbound"
       }
     },
     {
