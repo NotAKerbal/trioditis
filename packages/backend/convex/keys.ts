@@ -261,6 +261,37 @@ export const identity = query({
 })
 
 /**
+ * The signed-in person's older identities, each wrapped by the identity after it (slice 1c; ADR
+ * 0016 §3, Revoking a device): newest first, from the one the current identity wraps back to the
+ * first one kept, so a device holding the current identity opens each in turn (packages/crypto
+ * `openHistory`) and reads what was sealed to them. Public keys and wraps only: no wrap opens
+ * without the newer identity's private key. Empty before any rotation and after a reset.
+ */
+export const history = query({
+  args: {},
+  returns: v.array(
+    v.object({
+      kv: v.number(),
+      by: v.number(),
+      kid: v.string(),
+      publicKey: v.string(),
+      nonce: v.string(),
+      ct: v.string(),
+    }),
+  ),
+  handler: async (ctx) => {
+    const member = await requireMember(ctx)
+    const current = identityVersion(member)
+    const rows = await ctx.db
+      .query('identityHistory')
+      .withIndex('by_user', (q) => q.eq('userId', member.userId).lt('kv', current))
+      .order('desc')
+      .collect()
+    return rows.map(({ kv, by, kid, publicKey, nonce, ct }) => ({ kv, by, kid, publicKey, nonce, ct }))
+  },
+})
+
+/**
  * A challenge for an SK proof (lib/proof.ts): 32 random bytes for `op`, valid two minutes,
  * used once, bound to this sign-in (in core mode the exact lease version, generation and
  * epoch) and the identity version. The device signs it with the identity's signing key, with

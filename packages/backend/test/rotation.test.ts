@@ -5,19 +5,23 @@ import {
   generateKeyPair,
   historyAssociatedData,
   historyKey,
+  keyId,
   type KeyPair,
   makeCoreKeySetup,
+  open,
+  openHistory,
   openPrivateKey,
   ready,
   rotationAssociatedData,
   rotationKey,
+  sealJson,
   sealPrivateKey,
   toBase64Url,
   unwrapIdentityKey,
 } from '@trioditis/crypto'
 import { api } from '../convex/_generated/api'
 import { enrollFields, resetFields, rotateFields } from '../convex/lib/proofFields'
-import { setup, type T } from './setup'
+import { GATEWAY_SECRET, installNetworks, sealed, setup, type T } from './setup'
 import { coreMode, ISSUER, type Keys, localMode, makeKeys, person, signInCore } from './coreTokens'
 import {
   deviceArgs,
@@ -135,6 +139,32 @@ describe('the access generation is the person’s scope', () => {
   })
 })
 
+/** A chat of the person's on a connected login, as the gateway and a bridge would make it. */
+async function chatOf(t: T, userId: string) {
+  await installNetworks(t)
+  await t.mutation(api.gateway.ingest, {
+    secret: GATEWAY_SECRET,
+    hostId: 'whatsapp-1',
+    network: 'whatsapp',
+    events: [{ seq: 1, type: 'loginState', userId, loginId: 'login_h', at: Date.now(), state: 'CONNECTED' }],
+  })
+  return await t.run(
+    async (ctx) =>
+      await ctx.db.insert('chats', {
+        userId,
+        network: 'whatsapp',
+        loginId: 'login_h',
+        portalId: 'portal_h',
+        kind: 'dm',
+        lastMessageAt: 0,
+        unreadCount: 0,
+        pinned: false,
+        archived: false,
+        view: 'inbox',
+      }),
+  )
+}
+
 describe('rotation', () => {
   it('makes a new identity and recovery key; remaining devices follow it, a revoked one can’t', async () => {
     const t = setup()
@@ -175,9 +205,10 @@ describe('rotation', () => {
     expect((await unlock(keys, sam, b, 2)).rotations).toEqual([])
     expect((await unlock(keys, sam, b, 1)).rotations).toHaveLength(1)
     expect(await refusal(unlock(keys, sam, b, 3))).toBe('deviceRevoked')
-    // The history wrap gives the old identity to whoever holds the new one.
-    const history = await t.run(async (ctx) => await ctx.db.query('identityHistory').collect())
+    // The history wrap gives the old identity to whoever holds the new one (keys.history, public).
+    const history = await sam.as.query(api.keys.history, {})
     expect(history).toHaveLength(1)
+    expect(history[0]).toMatchObject({ kv: 1, by: 2, publicKey: toBase64Url(made.identity.publicKey) })
     const hc = { iss: ISSUER, userId: sam.userId, kv: 1, by: 2 }
     expect(
       openPrivateKey(
@@ -251,6 +282,66 @@ describe('rotation', () => {
   })
 })
 
+describe('history after rotation', () => {
+  it('reads what was sealed to an older identity through public functions only, newest identity in hand', async () => {
+    const t = setup()
+    const sam = await signInCore(t, keys)
+    const made = await setUp(keys, sam, await newDevice('A'))
+    const chatId = await chatOf(t, sam.userId)
+    // A send at version 1: its stored copy is sealed to the identity of then.
+    const clientMessageId = 'client-message-history-0001'
+    const context = { kind: 'message' as const, ownerUserId: sam.userId, objectId: clientMessageId }
+    await sam.as.mutation(api.messages.send, {
+      chatId,
+      clientMessageId,
+      forBridge: sealed('b'),
+      copy: sealJson({ text: 'before the rotations' }, [made.identity], context),
+    })
+    // Two rotations: 1 → 2 → 3. The device keeps only the newest identity.
+    const second = await rotate(sam, made.identity, 1)
+    const third = await rotate(sam, second.fresh, 2)
+    const identity = await sam.as.query(api.keys.identity, {})
+    expect(identity).toMatchObject({ kv: 3, publicKey: toBase64Url(third.fresh.publicKey) })
+
+    // Everything from here is what a client sees: keys.history and messages.list.
+    const history = await sam.as.query(api.keys.history, {})
+    expect(history.map((h) => [h.kv, h.by])).toEqual([
+      [2, 3],
+      [1, 2],
+    ])
+    const older = openHistory({ privateKey: third.fresh.privateKey, kv: identity.kv }, history, {
+      iss: ISSUER,
+      userId: sam.userId,
+    })
+    expect(older.map((k) => toBase64Url(k.publicKey))).toEqual([
+      toBase64Url(second.fresh.publicKey),
+      toBase64Url(made.identity.publicKey),
+    ])
+    const page = await sam.as.query(api.messages.list, { chatId, paginationOpts: { numItems: 10, cursor: null } })
+    const sealedCopy = page.page.find((m) => m.clientMessageId === clientMessageId)?.sealed
+    if (!sealedCopy) throw new Error('the copy isn’t listed')
+    const copy = { sealed: sealedCopy }
+    const kids = new Set(copy.sealed.keys.map((k) => k.kid))
+    const opener = older.find((k) => kids.has(keyId(k.publicKey)))!
+    expect(JSON.parse(new TextDecoder().decode(open(copy.sealed, opener, context)))).toEqual({
+      text: 'before the rotations',
+    })
+    // The newest identity alone can't open it.
+    expect(() => open(copy.sealed, third.fresh, context)).toThrow()
+
+    // Another person's sign-in gets their own (empty) history, never Sam's.
+    const kim = await signInCore(t, keys)
+    expect(await kim.as.query(api.keys.history, {})).toEqual([])
+  })
+
+  it('is empty before a rotation', async () => {
+    const t = setup()
+    const sam = await signInCore(t, keys)
+    await setUp(keys, sam, await newDevice('A'))
+    expect(await sam.as.query(api.keys.history, {})).toEqual([])
+  })
+})
+
 describe('reset', () => {
   async function reset(t: T, sam: Signed, claims: Record<string, unknown>, device?: Device) {
     const fresh = generateKeyPair()
@@ -307,6 +398,7 @@ describe('reset', () => {
     }))
     expect(rows.rotations).toEqual([])
     expect(rows.history).toEqual([])
+    expect(await sam.as.query(api.keys.history, {})).toEqual([])
     expect(rows.backups).toHaveLength(1)
     expect((await sam.as.query(api.keys.identity, {})).publicKey).toBe(toBase64Url(fresh.publicKey))
   })

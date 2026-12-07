@@ -76,6 +76,11 @@ an X25519 key (IK), which decrypts, and an Ed25519 signing key (SK) derived from
 (`signingKeyPair`), which only signs; every wrap of IK carries both. `kv` is the identity version
 its wraps and devices are bound to.
 
+After a rotation (core mode), `api.keys.history` lists the person's older identities, newest first:
+`{ kv, by, kid, publicKey, nonce, ct }`, each wrapped under `historyKey` of the identity at `by`.
+`openHistory` (`@trioditis/crypto`) opens them from the current identity back; an envelope whose
+recipient `kid` is an older identity's opens with that key. A reset empties it.
+
 | `state`       | Meaning                                                     | Client action                                                                                 |
 | ------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `none`        | No identity key exists yet                                  | Run first-device setup                                                                        |
