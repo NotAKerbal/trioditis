@@ -138,8 +138,11 @@ type login struct {
 }
 
 func (l *login) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
+	// A fixed step ID (TxnID, which the host reports as the step's): a check driving the fixture's
+	// login with commands alone, as a hostile backend would, can answer it without reading the
+	// journal (ADR 0016 of the v2 repository, phase 3 slice 3a).
 	return &bridgev2.LoginStep{
-		Type: bridgev2.LoginStepTypeUserInput, StepID: "testnet.username", Instructions: "Pick a username",
+		Type: bridgev2.LoginStepTypeUserInput, StepID: "testnet.username", TxnID: "testnet.username", Instructions: "Pick a username",
 		UserInputParams: &bridgev2.LoginUserInputParams{Fields: []bridgev2.LoginInputDataField{{
 			Type: bridgev2.LoginInputFieldTypeUsername, ID: "username", Name: "Username",
 		}}},

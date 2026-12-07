@@ -185,7 +185,12 @@ func (c *Connector) execute(ctx context.Context, cmd *protocol.Command) {
 	// service that stopped answering after admission refuses it here, before anything reaches
 	// the network. (3c's effect gate moves the deciding check to the provider boundary.)
 	err := c.trustCheck(ctx, cmd)
-	if err == nil {
+	if err != nil {
+		var cmdErr *CommandError
+		if errors.As(err, &cmdErr) {
+			log.Info().Str("code", cmdErr.Code).Msg("Command refused at its last check: the binding")
+		}
+	} else {
 		err = c.HandleCommand(ctx, cmd)
 	}
 	if err != nil {
