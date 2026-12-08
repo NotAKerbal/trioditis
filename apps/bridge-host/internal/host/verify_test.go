@@ -279,6 +279,73 @@ func TestSignedCommandVerifier(t *testing.T) {
 	h.mustCommand(trust.signed(t, alice, cut, signedOpts{ambient: near}))
 	waitCalls(t, h, "readReceipt", 1)
 
+	// A grant's exp is exclusive, to the nanosecond: good just before it, refused at it, at
+	// admission and at the last check before the connector, ordinary and ambient alike.
+	exp := time.Now().Unix() + 30
+	at := time.Unix(exp, 0)
+	justBefore := at.Add(-time.Nanosecond)
+	expiring := func(h, c map[string]any) { c["iat"], c["exp"] = exp-60, exp }
+	// Each with a key of its own: the network takes the same reaction again as nothing new.
+	keys := []string{"⏰", "⌛", "⏳", "🕰️"}
+	reactWith := func() command.Command {
+		c := inChat(trust, alice, command.KindReact, bob)
+		c.Target, c.Key = bob.target, keys[0]
+		keys = keys[1:]
+		return c
+	}
+	h.host.Connector.Clock = func() time.Time { return at }
+	h.refused(t, "an ordinary grant at its exp", trust.signed(t, alice, reactWith(), signedOpts{grantMod: expiring}), http.StatusForbidden)
+	reactions := h.net.Calls()["reaction"]
+	h.host.Connector.Clock = func() time.Time { return justBefore }
+	h.mustCommand(trust.signed(t, alice, reactWith(), signedOpts{grantMod: expiring}))
+	waitCalls(t, h, "reaction", reactions+1)
+	ambientExpiring := func(h, c map[string]any) { c["iat"], c["exp"] = exp-100, exp }
+	edge, edgeJti := trust.ambientGrant(alice, ambientExpiring)
+	atExp := inChat(trust, alice, command.KindRead, bob)
+	atExp.UpTo, atExp.Grant = bob.target, edgeJti
+	h.host.Connector.Clock = func() time.Time { return at }
+	h.refused(t, "an ambient grant at its exp", trust.signed(t, alice, atExp, signedOpts{ambient: edge}), http.StatusForbidden)
+	reads := h.net.Calls()["readReceipt"]
+	edge2, edge2Jti := trust.ambientGrant(alice, ambientExpiring)
+	read2 := inChat(trust, alice, command.KindRead, bob)
+	read2.UpTo, read2.Grant = bob.target, edge2Jti
+	h.host.Connector.Clock = func() time.Time { return justBefore }
+	h.mustCommand(trust.signed(t, alice, read2, signedOpts{ambient: edge2}))
+	waitCalls(t, h, "readReceipt", reads+1)
+	// Admitted a nanosecond before exp, reaching the last check at exp: never run.
+	for name, signed := range map[string]func() protocol.Command{
+		"ordinary": func() protocol.Command {
+			return trust.signed(t, alice, reactWith(), signedOpts{grantMod: expiring})
+		},
+		"ambient": func() protocol.Command {
+			g, jti := trust.ambientGrant(alice, ambientExpiring)
+			r := inChat(trust, alice, command.KindRead, bob)
+			r.UpTo, r.Grant = bob.target, jti
+			return trust.signed(t, alice, r, signedOpts{ambient: g})
+		},
+	} {
+		cmd := signed()
+		var calls atomic.Int64
+		h.host.Connector.Clock = func() time.Time {
+			if calls.Add(1) == 1 {
+				return justBefore
+			}
+			return at
+		}
+		counts := h.net.Calls()
+		h.mustCommand(cmd)
+		time.Sleep(300 * time.Millisecond)
+		if calls.Load() < 2 {
+			t.Fatalf("%s: the last check didn't run", name)
+		}
+		for kind, n := range h.net.Calls() {
+			if n != counts[kind] && kind != "fetchMessages" {
+				t.Fatalf("%s: admitted before exp and run at it: a %s call", name, kind)
+			}
+		}
+	}
+	h.host.Connector.Clock = nil
+
 	// A chat deleted and made again: the old incarnation is retired.
 	if err := h.net.DeleteChat(aliceLogin, "dm-bob"); err != nil {
 		t.Fatal(err)

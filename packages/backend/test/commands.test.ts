@@ -261,4 +261,53 @@ describe('chat incarnations', () => {
     await chat(1)
     expect(await incarnation()).toBe(2)
   })
+
+  it('brings a deleted chat back when a newer incarnation arrives, and no late event of the old one hides it', async () => {
+    const t = setup()
+    await installNetworks(t)
+    const alice = await signInCore(t, keys)
+    let seq = 0
+    const chat = (incarnation: number, deleted = false) =>
+      t.mutation(api.gateway.ingest, {
+        secret: GATEWAY_SECRET,
+        hostId: 'whatsapp-1',
+        network: 'whatsapp',
+        events: [
+          {
+            seq: ++seq,
+            type: 'chat',
+            userId: alice.userId,
+            loginId: 'login_a',
+            at: Date.now(),
+            portalId: 'portal_again',
+            kind: 'dm',
+            sealed: sealed('chat'),
+            incarnation,
+            ...(deleted ? { deleted: true } : {}),
+          },
+        ],
+      })
+    const row = () =>
+      t.run(async (ctx) => (await ctx.db.query('chats').collect()).find((c) => c.portalId === 'portal_again')!)
+    await chat(1)
+    expect((await row()).view).toBe('inbox')
+    await chat(1, true)
+    expect(await row()).toMatchObject({ incarnation: 1, deleted: true, view: 'deleted' })
+    // The same incarnation again doesn't undo its deletion.
+    await chat(1)
+    expect(await row()).toMatchObject({ incarnation: 1, deleted: true, view: 'deleted' })
+    // Made again: incarnation 2, in the inbox.
+    await chat(2)
+    const again = await row()
+    expect(again).toMatchObject({ incarnation: 2, view: 'inbox' })
+    expect(again.deleted).toBeUndefined()
+    // A late tombstone or update of incarnation 1 changes nothing.
+    await chat(1, true)
+    await chat(1)
+    expect(await row()).toMatchObject({ incarnation: 2, view: 'inbox' })
+    expect((await row()).deleted).toBeUndefined()
+    // Incarnation 2's own deletion still counts.
+    await chat(2, true)
+    expect(await row()).toMatchObject({ incarnation: 2, deleted: true, view: 'deleted' })
+  })
 })

@@ -207,7 +207,7 @@ func (c *Connector) submitSigned(ctx context.Context, relayed *protocol.Command)
 	switch {
 	case grant.Sub != b.Sub:
 		return refusal(ctx, http.StatusForbidden, protocol.ErrInvalidCommand, "sub")
-	case now.Unix() > grant.Exp:
+	case grantExpired(now, grant.Exp):
 		return refusal(ctx, http.StatusForbidden, protocol.ErrExpired, "expired")
 	case ambient && cmd.Grant != grant.Jti:
 		return refusal(ctx, http.StatusForbidden, protocol.ErrInvalidCommand, "grant")
@@ -368,8 +368,15 @@ func (c *Connector) lastCheck(ctx context.Context, cmd *protocol.Command) error 
 	if b.Sub != a.Sub || state.Rep != a.Rep || state.BridgeEpoch != a.BridgeEpoch || b.PinEpoch != a.PinEpoch || b.KV != a.KV {
 		return &CommandError{Status: http.StatusConflict, Code: protocol.ErrInvalidCommand, Detail: "epoch"}
 	}
-	if c.now().Unix() > a.GrantExp {
+	if grantExpired(c.now(), a.GrantExp) {
 		return &CommandError{Status: http.StatusConflict, Code: protocol.ErrExpired, Detail: "expired"}
 	}
 	return nil
+}
+
+// grantExpired is a grant's exp reached: exp is exclusive (a grant is good only strictly before
+// it, RFC 7519 §4.1.4), and a second's fraction past it counts, so a 60 s grant never runs at
+// 60.9 s. No skew is allowed after it.
+func grantExpired(now time.Time, exp int64) bool {
+	return !now.Before(time.Unix(exp, 0))
 }

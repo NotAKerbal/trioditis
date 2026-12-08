@@ -513,6 +513,13 @@ async function applyTyping(ctx: MutationCtx, event: Extract<BridgeEventDoc, { ty
 
 async function applyChat(ctx: MutationCtx, event: Extract<BridgeEventDoc, { type: 'chat' }>, network: Network) {
   const chat = await chatFor(ctx, event, network)
+  // Incarnations (phase 3 gap 17): an event of an older incarnation than the chat's is late and
+  // changes nothing (a deleted incarnation's tombstone can't hide its successor); one naming a
+  // newer incarnation is the chat made again, so a deletion of the one before no longer holds.
+  // Within one incarnation a deletion stays: only a newer incarnation brings the chat back.
+  const current = chat.incarnation ?? 0
+  if (event.incarnation !== undefined && event.incarnation < current) return
+  const advancing = event.incarnation !== undefined && event.incarnation > current
   await patchChat(ctx, chat, {
     kind: event.kind,
     sealedMeta: event.sealed,
@@ -521,10 +528,8 @@ async function applyChat(ctx: MutationCtx, event: Extract<BridgeEventDoc, { type
     ...(event.isRequest === false ? { isRequest: false } : {}),
     ...(event.isRequest === true && chat.isRequest === undefined ? { isRequest: true } : {}),
     ...(event.parentPortalId ? { parentPortalId: event.parentPortalId } : {}),
-    ...(event.deleted ? { deleted: true } : {}),
-    ...(event.incarnation !== undefined && event.incarnation > (chat.incarnation ?? 0)
-      ? { incarnation: event.incarnation }
-      : {}),
+    ...(event.deleted ? { deleted: true } : advancing ? { deleted: undefined } : {}),
+    ...(advancing ? { incarnation: event.incarnation } : {}),
   })
 }
 
