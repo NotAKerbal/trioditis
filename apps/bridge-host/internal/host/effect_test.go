@@ -435,7 +435,7 @@ func TestEffectGateBoundaryMatrix(t *testing.T) {
 					if st.Status != protocol.StatusFailed {
 						t.Fatalf("a send refused at the gate: %s %s", st.Status, st.Error)
 					}
-					if crossed, _ := g.host.Store.Crossed(context.Background(), "alice", sendID); crossed {
+					if out, _ := g.host.Store.GetOutgoing(context.Background(), "alice", sendID); out != nil && out.Crossed {
 						t.Fatal("the refused send has a crossing record")
 					}
 				}
@@ -663,8 +663,8 @@ func TestSendIDAcrossARestart(t *testing.T) {
 	prov.Set("withhold", true)
 	g.mustCommand(g.send(after, false))
 	waitUntil(t, "the crossing", 10*time.Second, func() bool {
-		crossed, _ := h2.host.Store.Crossed(context.Background(), "alice", after)
-		return crossed
+		out, _ := h2.host.Store.GetOutgoing(context.Background(), "alice", after)
+		return out != nil && out.Crossed
 	})
 	h2.host.Stop()
 	prov.Set("withhold", false)

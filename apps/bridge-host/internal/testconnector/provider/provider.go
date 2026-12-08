@@ -39,6 +39,8 @@ type Record struct {
 	ID   string `json:"id,omitempty"`
 	// Done says an upload's body arrived in full.
 	Done bool `json:"done,omitempty"`
+	// Command is the command an act's frame names (the fixture's, 3c).
+	Command string `json:"command,omitempty"`
 }
 
 // Acts are the frame types the provider acknowledges.
@@ -152,6 +154,7 @@ func (p *Provider) handle(raw net.Conn) {
 			Role    string `json:"role"`
 			Ref     string `json:"ref"`
 			ID      string `json:"id"`
+			Cmd     string `json:"cmd"`
 		}
 		if json.Unmarshal(line, &frame) != nil {
 			return
@@ -170,7 +173,7 @@ func (p *Provider) handle(raw net.Conn) {
 			}
 			continue
 		}
-		p.record(Record{Conn: cn.id, Session: cn.session, Type: frame.T, ID: frame.ID})
+		p.record(Record{Conn: cn.id, Session: cn.session, Type: frame.T, ID: frame.ID, Command: frame.Cmd})
 		if Acts[frame.T] && !p.on("withhold") {
 			cn.write(map[string]string{"t": "ack", "ref": frame.Ref, "id": frame.ID})
 		}

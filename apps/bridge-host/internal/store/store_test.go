@@ -185,3 +185,41 @@ func TestBackfillWithoutBridgeTables(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Every status write names its attempt (3c review repair): once another command has taken a
+// send, an earlier attempt's outcome, settle or crossing changes nothing.
+func TestSendStatusWritesAreAttemptSpecific(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+	if ok, err := s.InsertOutgoing(ctx, &Outgoing{UserID: "u", LoginID: "l", ClientMessageID: "s", EventID: "$a", Status: protocol.StatusSubmitted, CommandID: "A"}); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if ok, err := s.SettleUncrossed(ctx, "u", "s", "A", protocol.StatusFailed, protocol.ErrNotConnected); err != nil || !ok {
+		t.Fatal("A's settle", ok, err)
+	}
+	if err := s.RetakeOutgoing(ctx, "u", "s", "B", "l", "$b"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := s.SetOutgoingStatus(ctx, "u", "s", "A", protocol.StatusUnknown, protocol.ErrInternal); ok {
+		t.Fatal("A's late outcome changed B's row")
+	}
+	if ok, _ := s.SettleUncrossed(ctx, "u", "s", "A", protocol.StatusFailed, protocol.ErrInternal); ok {
+		t.Fatal("A's settle changed B's row")
+	}
+	if err := s.Cross(ctx, "u", "s", "A"); err == nil {
+		t.Fatal("A crossed B's row")
+	}
+	if crossed, _ := s.CrossedBy(ctx, "u", "s", "A"); crossed {
+		t.Fatal("A reads crossed")
+	}
+	if err := s.Cross(ctx, "u", "s", "B"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.SetOutgoingStatus(ctx, "u", "s", "B", protocol.StatusSent, ""); err != nil || !ok {
+		t.Fatal("B's outcome", ok, err)
+	}
+	out, _ := s.GetOutgoing(ctx, "u", "s")
+	if out.CommandID != "B" || out.Status != protocol.StatusSent || !out.Crossed || out.EventID != "$b" {
+		t.Fatalf("%+v", out)
+	}
+}

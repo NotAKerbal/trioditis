@@ -97,8 +97,9 @@ type pendingCommand struct {
 	// stopWait ends a wait for that share, once the chat is released: nothing is left to send.
 	stopWait context.CancelFunc
 	// permit is what the command's connector work runs under (the effect gate's resolver finds
-	// it by the event's ID).
-	permit *effect.Permit
+	// it by the event's ID); commandID is a send's attempt, which every status change names.
+	permit    *effect.Permit
+	commandID string
 }
 
 // stuckLimit is how long, in send timeouts, a command may sit inside bridgev2 before a send
@@ -316,8 +317,12 @@ func (c *Connector) recordSend(ctx context.Context, o *owner, out *store.Outgoin
 			} else if !inserted {
 				return errAlreadyRecorded
 			}
-		} else if err := c.Store.SetOutgoingStatus(ctx, out.UserID, out.ClientMessageID, out.Status, out.Error); err != nil {
+		} else if updated, err := c.Store.SetOutgoingStatus(ctx, out.UserID, out.ClientMessageID, out.CommandID, out.Status, out.Error); err != nil {
 			return err
+		} else if !updated {
+			// Another command has taken the send since (3c): this attempt's outcome changes
+			// nothing, and says nothing.
+			return errSuperseded
 		}
 		return c.Store.Append(ctx, events...)
 	})
@@ -329,6 +334,10 @@ func (c *Connector) recordSend(ctx context.Context, o *owner, out *store.Outgoin
 }
 
 var errAlreadyRecorded = errors.New("send already recorded")
+
+// errSuperseded is an outcome of an attempt at a send that a later attempt (another command)
+// has taken over: it is dropped.
+var errSuperseded = errors.New("the send's attempt was superseded")
 
 // SendReconnectWait is how long bridgev2 waits for a reconnecting login before giving up on
 // a send (bridgev2's config, set by the host from this).
@@ -531,7 +540,7 @@ func (c *Connector) handleSend(ctx context.Context, cmd *protocol.Command, check
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	eventID := ids.OutgoingEventID(cmd.UserID, cmd.ClientMessageID)
+	eventID := c.sendEventID(cmd)
 	out := &store.Outgoing{UserID: cmd.UserID, LoginID: t.owner.loginID, ClientMessageID: cmd.ClientMessageID, EventID: string(eventID), CommandID: cmd.CommandID}
 	// A send that waited too long (behind an earlier send in the chat, say) doesn't go out,
 	// and the person decides. Checked again right before the hand-off, below. At the gate the
@@ -550,7 +559,7 @@ func (c *Connector) handleSend(ctx context.Context, cmd *protocol.Command, check
 	if err != nil {
 		return err
 	}
-	pending := &pendingCommand{kind: pendingSend, owner: t.owner, clientMessageID: cmd.ClientMessageID, notAfter: cmd.NotAfter, permit: permitFor(cmd)}
+	pending := &pendingCommand{kind: pendingSend, owner: t.owner, clientMessageID: cmd.ClientMessageID, commandID: cmd.CommandID, notAfter: cmd.NotAfter, permit: permitFor(cmd)}
 	if cmd.Type == protocol.CommandEdit {
 		pending.kind, pending.targetEventID = pendingEdit, cmd.TargetEventID
 		edit := *content
@@ -1237,7 +1246,7 @@ func (c *Connector) settle(ctx context.Context, eventID id.EventID, pending *pen
 	}
 	if isSendKind(pending.kind) {
 		out := &store.Outgoing{
-			UserID: pending.owner.userID, LoginID: pending.owner.loginID, ClientMessageID: pending.clientMessageID,
+			UserID: pending.owner.userID, LoginID: pending.owner.loginID, ClientMessageID: pending.clientMessageID, CommandID: pending.commandID,
 			Status: status, Error: code,
 		}
 		if err := c.recordUntilCommitted(func(ctx context.Context) error { return c.recordSend(ctx, pending.owner, out, false) }); isPermanent(err) {
@@ -1318,7 +1327,7 @@ func (c *Connector) expirePending(eventID id.EventID) {
 		// Never crossed by now: it fails here, and its crossing record can no longer be set,
 		// so whatever of it is still held refuses at the gate (3c).
 		out := &store.Outgoing{
-			UserID: pending.owner.userID, LoginID: pending.owner.loginID, ClientMessageID: pending.clientMessageID,
+			UserID: pending.owner.userID, LoginID: pending.owner.loginID, ClientMessageID: pending.clientMessageID, CommandID: pending.commandID,
 			Status: protocol.StatusFailed, Error: protocol.ErrNotConnected,
 		}
 		settled := false
@@ -1339,7 +1348,7 @@ func (c *Connector) expirePending(eventID id.EventID) {
 	}
 	if isSendKind(pending.kind) {
 		out := &store.Outgoing{
-			UserID: pending.owner.userID, LoginID: pending.owner.loginID, ClientMessageID: pending.clientMessageID,
+			UserID: pending.owner.userID, LoginID: pending.owner.loginID, ClientMessageID: pending.clientMessageID, CommandID: pending.commandID,
 			Status: protocol.StatusUnknown, Error: protocol.ErrTimeout,
 		}
 		if err := c.recordUntilCommitted(func(ctx context.Context) error { return c.recordSend(ctx, pending.owner, out, false) }); isPermanent(err) {
@@ -1399,7 +1408,7 @@ func (c *Connector) releaseDeletedChat(portalID string) {
 	}
 	if isSendKind(pending.kind) && !pending.timedOut {
 		out := &store.Outgoing{
-			UserID: pending.owner.userID, LoginID: pending.owner.loginID, ClientMessageID: pending.clientMessageID,
+			UserID: pending.owner.userID, LoginID: pending.owner.loginID, ClientMessageID: pending.clientMessageID, CommandID: pending.commandID,
 			Status: protocol.StatusUnknown, Error: protocol.ErrInternal,
 		}
 		if err := c.recordUntilCommitted(func(ctx context.Context) error { return c.recordSend(ctx, pending.owner, out, false) }); err != nil {
@@ -1447,7 +1456,7 @@ func (c *Connector) SendMessageStatus(ctx context.Context, ms *bridgev2.MessageS
 		err = nil
 		if isSendKind(pending.kind) {
 			out := &store.Outgoing{
-				UserID: pending.owner.userID, LoginID: pending.owner.loginID, ClientMessageID: pending.clientMessageID,
+				UserID: pending.owner.userID, LoginID: pending.owner.loginID, ClientMessageID: pending.clientMessageID, CommandID: pending.commandID,
 				Status: protocol.StatusUnknown, Error: protocol.ErrInternal,
 			}
 			if err = c.recordUntilCommitted(func(ctx context.Context) error { return c.recordSend(ctx, pending.owner, out, false) }); isPermanent(err) {
@@ -1487,7 +1496,7 @@ func (c *Connector) recordUntilCommitted(write func(ctx context.Context) error) 
 		attempt, cancel := context.WithTimeout(c.Bridge.BackgroundCtx, outcomeAttemptTimeout)
 		err := write(attempt)
 		cancel()
-		if err == nil || errors.Is(err, errAlreadyRecorded) {
+		if err == nil || errors.Is(err, errAlreadyRecorded) || errors.Is(err, errSuperseded) {
 			return nil
 		} else if isPermanent(err) {
 			return err
@@ -1508,13 +1517,13 @@ func (c *Connector) handleOutcome(ctx context.Context, pending *pendingCommand, 
 	switch pending.kind {
 	case pendingSend, pendingEdit:
 		out := &store.Outgoing{
-			UserID: pending.owner.userID, LoginID: pending.owner.loginID, ClientMessageID: pending.clientMessageID, EventID: eventID,
+			UserID: pending.owner.userID, LoginID: pending.owner.loginID, ClientMessageID: pending.clientMessageID, CommandID: pending.commandID, EventID: eventID,
 		}
 		if !success && c.atGate() {
 			// At the gate the crossing record decides: a send none of whose effects crossed
 			// (refused at the gate, or failed before its first byte left) never reached the
 			// provider, so it failed, and the person may send it again under its sendId.
-			crossed, err := c.Store.Crossed(ctx, out.UserID, out.ClientMessageID)
+			crossed, err := c.Store.CrossedBy(ctx, out.UserID, out.ClientMessageID, out.CommandID)
 			if err != nil {
 				return err
 			}

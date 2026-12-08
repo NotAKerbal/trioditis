@@ -139,6 +139,14 @@ func OutgoingEventID(userID, clientMessageID string) id.EventID {
 	return hashEventID("outgoing", userID, clientMessageID)
 }
 
+// AttemptEventID is the event ID of one attempt at a send (core mode at the effect gate, 3c):
+// a send that never crossed may be attempted again under its client ID by a new command, and each
+// attempt is its own Matrix event, so nothing of one attempt (its pending state, its permit, its
+// outcome) is ever found under another's.
+func AttemptEventID(userID, clientMessageID, commandID string) id.EventID {
+	return hashEventID("outgoing-attempt", userID, clientMessageID, commandID)
+}
+
 // CommandEventID is the event ID of another Matrix-side event a command creates, such as a
 // reaction or redaction from Trioditis.
 func CommandEventID(userID, commandID string) id.EventID {

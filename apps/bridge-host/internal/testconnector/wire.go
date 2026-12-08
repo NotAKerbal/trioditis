@@ -140,6 +140,9 @@ func (s *Stalls) wait(ctx context.Context, point string) {
 	if s.reached == nil {
 		s.reached = map[string]int{}
 	}
+	// Held operations go on in the order they arrived, each 100 ms after the one before, so a
+	// check can say which of two held at one point reaches the gate first.
+	pos := s.reached[point]
 	s.reached[point]++
 	s.mu.Unlock()
 	marker := ""
@@ -150,6 +153,9 @@ func (s *Stalls) wait(ctx context.Context, point string) {
 	}
 	for s.isHeld(point) && ctx.Err() == nil {
 		time.Sleep(25 * time.Millisecond)
+	}
+	if pos > 0 {
+		time.Sleep(time.Duration(pos) * 100 * time.Millisecond)
 	}
 	s.mu.Lock()
 	s.reached[point]--
@@ -371,6 +377,10 @@ func (w *wire) act(ctx context.Context, site effect.Site, frame map[string]any) 
 	ref := newRef()
 	frame["ref"] = ref
 	frame["session"] = w.account.LoginID
+	// The command the act runs under: provider work is bound to it, and the provider records it.
+	if p := effect.Resolve(ctx); p != nil {
+		frame["cmd"] = p.CommandID
+	}
 	_, lease, err := effect.Check(ctx, site, frameAt)
 	if err != nil {
 		return "", err

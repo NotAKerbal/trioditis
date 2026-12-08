@@ -847,13 +847,18 @@ func (s *Store) InsertOutgoing(ctx context.Context, out *Outgoing) (bool, error)
 	return n == 1, err
 }
 
-// SetOutgoingStatus updates a send's status.
-func (s *Store) SetOutgoingStatus(ctx context.Context, userID, clientMessageID, status, errMsg string) error {
-	_, err := s.DB.Exec(ctx,
-		`UPDATE trioditis_outgoing SET status=$3, error=$4, updated_at=$5 WHERE user_id=$1 AND client_message_id=$2`,
-		userID, clientMessageID, status, errMsg, time.Now().UnixMilli(),
+// SetOutgoingStatus updates a send's status for one attempt (its command): an attempt that
+// another command has since taken the send from changes nothing, and false says so.
+func (s *Store) SetOutgoingStatus(ctx context.Context, userID, clientMessageID, commandID, status, errMsg string) (bool, error) {
+	res, err := s.DB.Exec(ctx,
+		`UPDATE trioditis_outgoing SET status=$3, error=$4, updated_at=$5 WHERE user_id=$1 AND client_message_id=$2 AND command_id=$6`,
+		userID, clientMessageID, status, errMsg, time.Now().UnixMilli(), commandID,
 	)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // ErrAttempt is a send attempt the store refused: another command holds its sendId, or it
@@ -897,16 +902,6 @@ func (s *Store) Cross(ctx context.Context, userID, clientMessageID, commandID st
 	return nil
 }
 
-// Crossed says whether a send's crossing record is set.
-func (s *Store) Crossed(ctx context.Context, userID, clientMessageID string) (bool, error) {
-	var crossed bool
-	err := s.DB.QueryRow(ctx, `SELECT crossed FROM trioditis_outgoing WHERE user_id=$1 AND client_message_id=$2`, userID, clientMessageID).Scan(&crossed)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return crossed, err
-}
-
 // CrossedBy says whether a send's crossing record is set by this attempt (its command).
 func (s *Store) CrossedBy(ctx context.Context, userID, clientMessageID, commandID string) (bool, error) {
 	var crossed bool
@@ -918,14 +913,14 @@ func (s *Store) CrossedBy(ctx context.Context, userID, clientMessageID, commandI
 	return crossed, err
 }
 
-// SettleUncrossed sets a submitted send's status only if it never crossed: a send that may
+// SettleUncrossed sets a submitted attempt's status (its command's) only if it never crossed: a send that may
 // have reached the provider is never settled as if it hadn't. It returns false when the record
 // says it crossed (or it isn't submitted).
-func (s *Store) SettleUncrossed(ctx context.Context, userID, clientMessageID, status, errMsg string) (bool, error) {
+func (s *Store) SettleUncrossed(ctx context.Context, userID, clientMessageID, commandID, status, errMsg string) (bool, error) {
 	res, err := s.DB.Exec(ctx,
 		`UPDATE trioditis_outgoing SET status=$3, error=$4, updated_at=$5
-		 WHERE user_id=$1 AND client_message_id=$2 AND status=$6 AND crossed=FALSE`,
-		userID, clientMessageID, status, errMsg, time.Now().UnixMilli(), protocol.StatusSubmitted)
+		 WHERE user_id=$1 AND client_message_id=$2 AND command_id=$7 AND status=$6 AND crossed=FALSE`,
+		userID, clientMessageID, status, errMsg, time.Now().UnixMilli(), protocol.StatusSubmitted, commandID)
 	if err != nil {
 		return false, err
 	}

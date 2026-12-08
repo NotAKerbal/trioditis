@@ -8,6 +8,7 @@ import (
 
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
 
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ids"
@@ -73,10 +74,32 @@ func (c *Connector) ResolvePermit(ctx context.Context) *effect.Permit {
 	if evt.ID == "" {
 		return nil
 	}
-	if raw, ok := c.pending.Load(evt.ID); ok {
-		return raw.(*pendingCommand).permit
+	raw, ok := c.pending.Load(evt.ID)
+	if !ok {
+		return nil
 	}
-	return nil
+	pending := raw.(*pendingCommand)
+	if c.atGate() {
+		// An attempt the host has already settled (failed as never crossed, or given up on)
+		// has no permit left: whatever of it still runs is refused (3c review repair).
+		pending.lock.Lock()
+		done := pending.settled || pending.timedOut
+		pending.lock.Unlock()
+		if done {
+			return nil
+		}
+	}
+	return pending.permit
+}
+
+// sendEventID is a send's Matrix event: at the gate, the attempt's own (its command's), so a
+// stalled attempt never shares an event, a pending entry or a permit with a later attempt at
+// the same sendId; elsewhere upstream's, derived from the client's ID.
+func (c *Connector) sendEventID(cmd *protocol.Command) id.EventID {
+	if c.atGate() {
+		return ids.AttemptEventID(cmd.UserID, cmd.ClientMessageID, cmd.CommandID)
+	}
+	return ids.OutgoingEventID(cmd.UserID, cmd.ClientMessageID)
 }
 
 // queueEphemeral hands bridgev2 a read mark or typing with its permit, for as long as bridgev2
@@ -212,7 +235,7 @@ func (c *Connector) recordRetake(ctx context.Context, o *owner, out *store.Outgo
 // only, never content.
 func (c *Connector) logSendStatus(out *store.Outgoing) {
 	c.Log.Info().Stringer("event_id", ids.OutgoingEventID(out.UserID, out.ClientMessageID)).
-		Str("status", out.Status).Str("code", out.Error).Msg("Send status")
+		Str("command_id", out.CommandID).Str("status", out.Status).Str("code", out.Error).Msg("Send status")
 }
 
 // recordUncrossed settles a submitted send only if it never crossed, with its status event; it
@@ -224,7 +247,7 @@ func (c *Connector) recordUncrossed(ctx context.Context, o *owner, out *store.Ou
 	}
 	settled := false
 	err := c.Store.Txn(ctx, func(ctx context.Context) error {
-		ok, err := c.Store.SettleUncrossed(ctx, out.UserID, out.ClientMessageID, out.Status, out.Error)
+		ok, err := c.Store.SettleUncrossed(ctx, out.UserID, out.ClientMessageID, out.CommandID, out.Status, out.Error)
 		if err != nil || !ok {
 			return err
 		}
