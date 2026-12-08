@@ -65,8 +65,33 @@ const (
 	OriginPasted = trustproto.OriginPasted
 )
 
-// RowKindAccount is an account's row (a device registered after install, 3l, is `device`).
-const RowKindAccount = "account"
+// Row kinds: an account's row, and a registration after install that keeps an id (3c-2b; Meta's
+// encrypted-chat device, 3l), which commits the same way under its own pointer.
+const (
+	RowKindAccount = trustproto.RowKindAccount
+	RowKindDevice  = trustproto.RowKindDevice
+)
+
+// validRowKind is a row kind a write may name ("" is an account's).
+func validRowKind(kind string) bool {
+	return kind == "" || kind == RowKindAccount || kind == RowKindDevice
+}
+
+func rowKind(kind string) string {
+	if kind == "" {
+		return RowKindAccount
+	}
+	return kind
+}
+
+// pointerKey is the pointer a row of kind moves: an account's is its login ID (as since 3c-2a), a
+// device's its own beside it (a zero byte can't be in a login ID).
+func pointerKey(kind, loginID string) string {
+	if rowKind(kind) == RowKindAccount {
+		return loginID
+	}
+	return kind + "\x00" + loginID
+}
 
 // MaxCleanupTries is how many cleanups a row's warning sends before it falls to manual.
 const MaxCleanupTries = 3
@@ -82,6 +107,14 @@ var (
 	ErrLedgerStale      = &LedgerError{Code: "stale"}
 	ErrLedgerTries      = &LedgerError{Code: "tries"}
 	ErrLedgerBadRequest = &LedgerError{Code: "bad_request"}
+	// ErrLedgerManual is a cleanup of a row with nothing a cleanup can do (every entry left is the
+	// person's to remove): it waits for manual-done, and costs no try.
+	ErrLedgerManual = &LedgerError{Code: "manual"}
+	// ErrLedgerGeneration is a ledger command for a row of an older trust generation.
+	ErrLedgerGeneration = &LedgerError{Code: "generation"}
+	// ErrLedgerOrder is an operator's cleanup order that isn't this row's, has expired, or was
+	// taken already.
+	ErrLedgerOrder = &LedgerError{Code: "order"}
 )
 
 // LedgerCode is a ledger refusal's code, or "" for another error.
@@ -180,13 +213,14 @@ func nowMs() int64 { return time.Now().UnixMilli() }
 
 const rowColumns = `id, seq, generation, revision, iss, sub, user_id, network, kind, login_session, command_id,
 	login_id, state, crossed, step, origin, fingerprint, base_row, base_revision, tries, deadline, created_at, updated_at,
-	disconnect_command`
+	disconnect_command, cleanup_command, pending_since`
 
 func scanRow(row interface{ Scan(...any) error }) (*LedgerRow, error) {
 	var r LedgerRow
 	err := row.Scan(&r.ID, &r.Seq, &r.Generation, &r.Revision, &r.Iss, &r.Sub, &r.UserID, &r.Network, &r.Kind,
 		&r.LoginSession, &r.CommandID, &r.LoginID, &r.State, &r.Crossed, &r.Step, &r.Origin, &r.Fingerprint,
-		&r.Base.Row, &r.Base.Revision, &r.Tries, &r.Deadline, &r.CreatedAt, &r.UpdatedAt, &r.DisconnectCommand)
+		&r.Base.Row, &r.Base.Revision, &r.Tries, &r.Deadline, &r.CreatedAt, &r.UpdatedAt, &r.DisconnectCommand,
+		&r.CleanupCommand, &r.PendingSince)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrLedgerNotFound
 	}
@@ -194,7 +228,7 @@ func scanRow(row interface{ Scan(...any) error }) (*LedgerRow, error) {
 }
 
 func (s *Store) entries(ctx context.Context, rowID string) ([]LedgerEntry, error) {
-	rows, err := s.db.Query(ctx, `SELECT idx, kind, step, policy, identity, state FROM trust_ledger_entry WHERE row_id=$1 ORDER BY idx`, rowID)
+	rows, err := s.db.Query(ctx, `SELECT idx, kind, step, policy, identity, state, cleanup_seq FROM trust_ledger_entry WHERE row_id=$1 ORDER BY idx`, rowID)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +236,7 @@ func (s *Store) entries(ctx context.Context, rowID string) ([]LedgerEntry, error
 	var out []LedgerEntry
 	for rows.Next() {
 		var e LedgerEntry
-		if err = rows.Scan(&e.Index, &e.Kind, &e.Step, &e.Policy, &e.Identity, &e.State); err != nil {
+		if err = rows.Scan(&e.Index, &e.Kind, &e.Step, &e.Policy, &e.Identity, &e.State, &e.CleanupSeq); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -255,7 +289,13 @@ func (s *Store) LedgerRowByID(ctx context.Context, id string) (*LedgerRow, error
 
 // LoginRow is a login session's account row on a network.
 func (s *Store) LoginRow(ctx context.Context, network, session string) (*LedgerRow, error) {
-	return s.ledgerRow(ctx, `network=$1 AND kind=$2 AND login_session=$3`, network, RowKindAccount, session)
+	return s.KindRow(ctx, network, RowKindAccount, session)
+}
+
+// KindRow is a login session's row of kind on a network (an account's, or a device registered
+// after its install).
+func (s *Store) KindRow(ctx context.Context, network, kind, session string) (*LedgerRow, error) {
+	return s.ledgerRow(ctx, `network=$1 AND kind=$2 AND login_session=$3`, network, rowKind(kind), session)
 }
 
 // LedgerRows lists a network's rows in the given states (every state if none), in creation
@@ -296,8 +336,8 @@ func (s *Store) AccountPointer(ctx context.Context, network, loginID string) (Po
 		return p, false, err
 	}
 	var n int
-	err = s.db.QueryRow(ctx, `SELECT COUNT(*) FROM trust_ledger_row WHERE network=$1 AND login_id=$2 AND state=$3`,
-		network, loginID, LedgerInstalling).Scan(&n)
+	err = s.db.QueryRow(ctx, `SELECT COUNT(*) FROM trust_ledger_row WHERE network=$1 AND login_id=$2 AND state=$3 AND kind=$4`,
+		network, loginID, LedgerInstalling, RowKindAccount).Scan(&n)
 	return p, n > 0, err
 }
 
@@ -335,11 +375,20 @@ func (s *Store) generation(ctx context.Context) (int64, error) {
 // then nothing of the transaction lands.
 func (s *Store) save(ctx context.Context, r *LedgerRow) error {
 	r.UpdatedAt = nowMs()
+	// When the row became pending (it holds something that may still be at the provider), kept
+	// while it stays so: the operator's alert counts rows pending past 15 minutes (3c-2b).
+	switch {
+	case !r.Pending():
+		r.PendingSince = 0
+	case r.PendingSince == 0:
+		r.PendingSince = r.UpdatedAt
+	}
 	res, err := s.db.Exec(ctx, `UPDATE trust_ledger_row SET revision=revision+1, login_id=$3, state=$4, crossed=$5, step=$6,
-		origin=$7, fingerprint=$8, base_row=$9, base_revision=$10, tries=$11, updated_at=$12, disconnect_command=$13
+		origin=$7, fingerprint=$8, base_row=$9, base_revision=$10, tries=$11, updated_at=$12, disconnect_command=$13,
+		cleanup_command=$14, pending_since=$15
 		WHERE id=$1 AND revision=$2`,
 		r.ID, r.Revision, r.LoginID, r.State, r.Crossed, r.Step, r.Origin, r.Fingerprint, r.Base.Row, r.Base.Revision,
-		r.Tries, r.UpdatedAt, r.DisconnectCommand)
+		r.Tries, r.UpdatedAt, r.DisconnectCommand, r.CleanupCommand, r.PendingSince)
 	if err != nil {
 		return err
 	}
@@ -405,6 +454,21 @@ func (s *Store) bump(ctx context.Context, network string, keys []string) error {
 	return nil
 }
 
+// removedSince says one of h's entries holding a key of r's crossed into cleanup (so its
+// removal may have reached the provider) once r's login was under way (3c-2b): an install of r
+// would hold what a cleanup removed, even once that cleanup has settled. A crossing records the
+// ledger's creation sequence at that moment, and r's own row was made at r.Seq.
+func removedSince(r, h *LedgerRow) bool {
+	keys := r.Keys()
+	for _, he := range h.Entries {
+		if he.CleanupSeq >= r.Seq && slices.Contains(keys, he.Identity) &&
+			(he.State == EntryCleanupCrossed || he.State == EntryCleaned || he.State == EntryAbsent) {
+			return true
+		}
+	}
+	return false
+}
+
 // holders are the other rows on a network with an entry whose identity is one of keys.
 func (s *Store) holders(ctx context.Context, network, self string, keys []string) ([]*LedgerRow, error) {
 	if len(keys) == 0 {
@@ -435,19 +499,22 @@ type LoginEffect struct {
 	// Effect names the one effect (random, per gate check): a write retried after its answer was
 	// lost adds its entry once.
 	Effect string
+	// Kind is the row's kind: "" or `account` for a login's account, `device` for a registration
+	// after install (3c-2b), its own row beside the account's under the same login session.
+	Kind string
 }
 
 func (e *LoginEffect) valid() bool {
 	return e.Iss != "" && e.Sub != "" && tokenish(e.UserID, 128) && fenceScope.MatchString(e.Network) &&
 		e.Network != AllNetworks && tokenish(e.Session, 128) && tokenish(e.CommandID, 128) && e.Deadline > 0 &&
-		(e.Cross == nil || validEntry(*e.Cross)) && (e.Effect == "" || tokenish(e.Effect, 64))
+		(e.Cross == nil || validEntry(*e.Cross)) && (e.Effect == "" || tokenish(e.Effect, 64)) && validRowKind(e.Kind)
 }
 
 // openRow finds the login's row, making it `open` if there is none; another person's is refused,
 // and so is one in any state but open or crossed (a settled login is over: another needs a new
 // connect command, so a new session).
 func (s *Store) openRow(ctx context.Context, e *LoginEffect) (*LedgerRow, error) {
-	r, err := s.LoginRow(ctx, e.Network, e.Session)
+	r, err := s.KindRow(ctx, e.Network, e.Kind, e.Session)
 	switch {
 	case errors.Is(err, ErrLedgerNotFound):
 		gen, err := s.generation(ctx)
@@ -456,7 +523,7 @@ func (s *Store) openRow(ctx context.Context, e *LoginEffect) (*LedgerRow, error)
 		}
 		now := nowMs()
 		r = &LedgerRow{ID: newRowID(), Generation: gen, Revision: 1, Iss: e.Iss, Sub: e.Sub, UserID: e.UserID,
-			Network: e.Network, Kind: RowKindAccount, LoginSession: e.Session, CommandID: e.CommandID, State: LedgerOpen,
+			Network: e.Network, Kind: rowKind(e.Kind), LoginSession: e.Session, CommandID: e.CommandID, State: LedgerOpen,
 			Deadline: e.Deadline, CreatedAt: now, UpdatedAt: now}
 		if _, err = s.db.Exec(ctx, `INSERT INTO trust_ledger_row (id, generation, revision, iss, sub, user_id, network, kind,
 			login_session, command_id, state, deadline, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
@@ -527,9 +594,17 @@ func (s *Store) RecordLoginEffect(ctx context.Context, e LoginEffect) (*LedgerRo
 // left (no crossing record), else `unknown`, its entries pending (poisoned). A row past open and
 // crossed is left as it is (an install settles its own); the answer is the row as it stands.
 func (s *Store) SettleLogin(ctx context.Context, network, session string) (*LedgerRow, error) {
+	return s.SettleKind(ctx, network, RowKindAccount, session)
+}
+
+// SettleKind is SettleLogin for a row of kind (a device registration's, 3c-2b, settles alike).
+func (s *Store) SettleKind(ctx context.Context, network, kind, session string) (*LedgerRow, error) {
+	if !validRowKind(kind) {
+		return nil, ErrLedgerBadRequest
+	}
 	var out *LedgerRow
 	err := s.txn(ctx, func(ctx context.Context) error {
-		r, err := s.LoginRow(ctx, network, session)
+		r, err := s.KindRow(ctx, network, kind, session)
 		if err != nil {
 			return err
 		}
@@ -575,7 +650,7 @@ func (s *Store) BeginInstall(ctx context.Context, b Begin) (*LedgerRow, error) {
 	err := s.txn(ctx, func(ctx context.Context) error {
 		// Landed already (a retry whose answer was lost): the same login's row installing this
 		// account and session, by the same person.
-		if r, err := s.LoginRow(ctx, b.Network, b.LoginEffect.Session); err == nil && r.State == LedgerInstalling &&
+		if r, err := s.KindRow(ctx, b.Network, b.Kind, b.LoginEffect.Session); err == nil && r.State == LedgerInstalling &&
 			r.LoginID == b.LoginID && r.Fingerprint == b.Session.Identity && r.Iss == b.Iss && r.Sub == b.Sub {
 			out = r
 			return nil
@@ -584,7 +659,7 @@ func (s *Store) BeginInstall(ctx context.Context, b Begin) (*LedgerRow, error) {
 		if err != nil {
 			return err
 		}
-		_, installing, err := s.AccountPointer(ctx, b.Network, b.LoginID)
+		installing, err := s.installingFor(ctx, b.Network, rowKind(b.Kind), b.LoginID)
 		if err != nil {
 			return err
 		}
@@ -595,7 +670,7 @@ func (s *Store) BeginInstall(ctx context.Context, b Begin) (*LedgerRow, error) {
 		// (its answer carried the identifier), else a new one.
 		found := false
 		for i, e := range r.Entries {
-			if e.Kind == b.Session.Kind && e.Identity == "" && e.State == EntryLive {
+			if e.Kind == b.Session.Kind && (e.Identity == "" || e.Identity == b.Session.Identity) && e.State == EntryLive {
 				if err = s.setEntry(ctx, r, i, EntryLive, b.Session.Identity, b.Session.Policy); err != nil {
 					return err
 				}
@@ -614,7 +689,7 @@ func (s *Store) BeginInstall(ctx context.Context, b Begin) (*LedgerRow, error) {
 			return err
 		}
 		for _, h := range holders {
-			if h.State == LedgerCleanupCrossed || (h.Pending() && (h.Iss != r.Iss || h.Sub != r.Sub)) {
+			if h.State == LedgerCleanupCrossed || (h.Pending() && (h.Iss != r.Iss || h.Sub != r.Sub)) || removedSince(r, h) {
 				return ErrLedgerReserved
 			}
 		}
@@ -647,7 +722,7 @@ func (s *Store) BeginInstall(ctx context.Context, b Begin) (*LedgerRow, error) {
 				}
 			}
 		}
-		base, err := s.pointer(ctx, b.Network, b.LoginID)
+		base, err := s.pointer(ctx, b.Network, pointerKey(r.Kind, b.LoginID))
 		if err != nil {
 			return err
 		}
@@ -687,7 +762,8 @@ func (s *Store) FinishInstall(ctx context.Context, network, rowID, loginID strin
 			}
 			return ErrLedgerState
 		}
-		current, err := s.pointer(ctx, network, loginID)
+		key := pointerKey(r.Kind, loginID)
+		current, err := s.pointer(ctx, network, key)
 		if err != nil {
 			return err
 		}
@@ -698,7 +774,7 @@ func (s *Store) FinishInstall(ctx context.Context, network, rowID, loginID strin
 		if err = s.save(ctx, r); err != nil {
 			return err
 		}
-		if err = s.setPointer(ctx, network, loginID, r.ID, current); err != nil {
+		if err = s.setPointer(ctx, network, key, r.ID, current); err != nil {
 			return err
 		}
 		keys := r.Keys()
@@ -760,8 +836,9 @@ func (s *Store) settleInstalling(ctx context.Context, network, rowID string, als
 			err = s.moveEntries(ctx, r, EntryPending, EntryLive)
 			if err == nil {
 				var p Pointer
-				if p, err = s.pointer(ctx, network, r.LoginID); err == nil && p.Row == r.ID {
-					err = s.setPointer(ctx, network, r.LoginID, "", p)
+				key := pointerKey(r.Kind, r.LoginID)
+				if p, err = s.pointer(ctx, network, key); err == nil && p.Row == r.ID {
+					err = s.setPointer(ctx, network, key, "", p)
 				}
 			}
 		} else if r.Crossed {
@@ -877,6 +954,20 @@ func (s *Store) SettleDisconnect(ctx context.Context, network, rowID, outcome st
 	return out, err
 }
 
+// installingFor says a row of kind is installing for the account: one install of an account (or
+// of its device) at a time.
+func (s *Store) installingFor(ctx context.Context, network, kind, loginID string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(ctx, `SELECT COUNT(*) FROM trust_ledger_row WHERE network=$1 AND login_id=$2 AND state=$3 AND kind=$4`,
+		network, loginID, LedgerInstalling, kind).Scan(&n)
+	return n > 0, err
+}
+
+// DevicePointer reads an account's device pointer (3c-2b).
+func (s *Store) DevicePointer(ctx context.Context, network, loginID string) (Pointer, error) {
+	return s.pointer(ctx, network, pointerKey(RowKindDevice, loginID))
+}
+
 // AccountState is the gate's word on an account: its pointer, whether a row is installing for
 // it, and a disconnect under way (its row and command).
 func (s *Store) AccountState(ctx context.Context, network, loginID string) (trustproto.AccountLedger, error) {
@@ -893,119 +984,6 @@ func (s *Store) AccountState(ctx context.Context, network, loginID string) (trus
 		out.Disconnecting, out.DisconnectingCommand = rows[0].ID, rows[0].DisconnectCommand
 	}
 	return out, nil
-}
-
-// CrossCleanup is a cleanup's crossing record: the row's compare-and-set (its revision) to
-// `cleanup-crossed`, so two commands for one row cross once. Eligible: unknown or superseded, or
-// cleanup-crossed again within its three tries, with something pending. Refused, by the
-// fingerprint reservation, while any row holding one of its keys is installing or installed, read
-// in the same transaction.
-func (s *Store) CrossCleanup(ctx context.Context, network, rowID string, revision int64) (*LedgerRow, error) {
-	var out *LedgerRow
-	err := s.txn(ctx, func(ctx context.Context) error {
-		r, err := s.LedgerRowByID(ctx, rowID)
-		if err != nil {
-			return err
-		}
-		if r.Network != network {
-			return ErrLedgerOwner
-		}
-		if r.Revision != revision {
-			return ErrLedgerRevision
-		}
-		if (r.State != LedgerUnknown && r.State != LedgerSuperseded && r.State != LedgerCleanupCrossed) || !r.Pending() {
-			return ErrLedgerState
-		}
-		if r.Tries >= MaxCleanupTries {
-			return ErrLedgerTries
-		}
-		keys := r.Keys()
-		holders, err := s.holders(ctx, network, r.ID, keys)
-		if err != nil {
-			return err
-		}
-		for _, h := range holders {
-			if h.State == LedgerInstalling || h.State == LedgerInstalled {
-				return ErrLedgerReserved
-			}
-		}
-		r.State, r.Tries = LedgerCleanupCrossed, r.Tries+1
-		if err = s.moveEntries(ctx, r, EntryCleanupCrossed, EntryPending); err != nil {
-			return err
-		}
-		if err = s.save(ctx, r); err != nil {
-			return err
-		}
-		out = r
-		return s.bump(ctx, network, keys)
-	})
-	return out, err
-}
-
-// SettleCleanup settles a cleanup the provider answered: `cleaned` (it confirmed the removal) or
-// `absent` (a read confirmed nothing landed).
-func (s *Store) SettleCleanup(ctx context.Context, network, rowID string, revision int64, outcome string) (*LedgerRow, error) {
-	if outcome != LedgerCleaned && outcome != LedgerAbsent {
-		return nil, ErrLedgerBadRequest
-	}
-	var out *LedgerRow
-	err := s.txn(ctx, func(ctx context.Context) error {
-		r, err := s.LedgerRowByID(ctx, rowID)
-		if err != nil {
-			return err
-		}
-		if r.Network != network {
-			return ErrLedgerOwner
-		}
-		if r.Revision != revision {
-			return ErrLedgerRevision
-		}
-		if r.State != LedgerCleanupCrossed {
-			return ErrLedgerState
-		}
-		r.State = outcome
-		if err = s.moveEntries(ctx, r, outcome, EntryCleanupCrossed, EntryPending); err != nil {
-			return err
-		}
-		if err = s.save(ctx, r); err != nil {
-			return err
-		}
-		out = r
-		return s.bump(ctx, network, r.Keys())
-	})
-	return out, err
-}
-
-// ManualDone records that the person removed what a row warned about themselves: it changes only
-// the ledger.
-func (s *Store) ManualDone(ctx context.Context, network, rowID string, revision int64) (*LedgerRow, error) {
-	var out *LedgerRow
-	err := s.txn(ctx, func(ctx context.Context) error {
-		r, err := s.LedgerRowByID(ctx, rowID)
-		if err != nil {
-			return err
-		}
-		if r.Network != network {
-			return ErrLedgerOwner
-		}
-		if r.Revision != revision {
-			return ErrLedgerRevision
-		}
-		if r.State != LedgerUnknown && r.State != LedgerSuperseded && r.State != LedgerCleanupCrossed {
-			return ErrLedgerState
-		}
-		keys := r.Keys()
-		r.State = LedgerManualDone
-		if err = s.moveEntries(ctx, r, EntryManualDone, EntryPending, EntryCleanupCrossed); err != nil {
-			return err
-		}
-		if err = s.save(ctx, r); err != nil {
-			return err
-		}
-		out = r
-		return s.bump(ctx, network, keys)
-	})
-	return out, err
 }
 
 // ReservationRevision reads a key's reservation record (tests).

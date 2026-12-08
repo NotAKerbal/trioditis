@@ -94,8 +94,9 @@ func open(path string, log zerolog.Logger) (*Store, error) {
 }
 
 // SchemaVersion is the store's schema: 1 is 3a's and 3c-1's (bindings, grants, audit, fence,
-// marker), 2 adds the provider-state ledger (3c-2), 3 a disconnect's durable intent.
-const SchemaVersion = 3
+// marker), 2 adds the provider-state ledger (3c-2), 3 a disconnect's durable intent, 4 a
+// cleanup's crossing command, when a row became pending, and the operator's cleanup orders (3c-2b).
+const SchemaVersion = 4
 
 // upgrade makes or upgrades the schema in one transaction: a store of an earlier version (3a's
 // and 3c-1's had no version table, and read as 1) gains what it lacks, and a crash part-way
@@ -128,6 +129,11 @@ func (s *Store) upgrade(ctx context.Context) error {
 		}
 		if version < 3 {
 			if _, err = s.db.Exec(ctx, `ALTER TABLE trust_ledger_row ADD COLUMN disconnect_command TEXT NOT NULL DEFAULT ''`); err != nil {
+				return err
+			}
+		}
+		if version < 4 {
+			if err = execStatements(ctx, s.db, schema4); err != nil {
 				return err
 			}
 		}

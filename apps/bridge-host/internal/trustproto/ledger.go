@@ -49,6 +49,12 @@ const (
 	PolicyNone       = "none"
 )
 
+// Row kinds: an account's row; a registration after install that keeps an id (3c-2b).
+const (
+	RowKindAccount = "account"
+	RowKindDevice  = "device"
+)
+
 // Origins of an installed session.
 const (
 	OriginMade   = "made"
@@ -86,6 +92,9 @@ type LedgerEntry struct {
 	Policy   string `json:"policy"`
 	Identity string `json:"identity,omitempty"`
 	State    string `json:"state"`
+	// CleanupSeq is the ledger's creation sequence when the entry last crossed into cleanup
+	// (3c-2b): an install whose row was made by then holding its key is refused.
+	CleanupSeq int64 `json:"cleanupSeq,omitempty"`
 }
 
 // Pointer is an account's pointer: its current installed row ("" for none) and a revision every
@@ -122,6 +131,11 @@ type LedgerRow struct {
 	Entries      []LedgerEntry `json:"entries"`
 	// DisconnectCommand is the command a disconnecting row's disconnect runs under.
 	DisconnectCommand string `json:"disconnectCommand,omitempty"`
+	// CleanupCommand is the ledger command (a cleanup, or manual-done) that last crossed or settled
+	// the row (3c-2b): a cleanup's settling names it, so only that cleanup settles its crossing.
+	CleanupCommand string `json:"cleanupCommand,omitempty"`
+	// PendingSince is when the row became pending (Unix milliseconds), 0 while it isn't.
+	PendingSince int64 `json:"pendingSince,omitempty"`
 }
 
 // Keys is a row's reservation keys: its entries' identities, sorted, each once.
@@ -164,6 +178,18 @@ type LedgerRequest struct {
 	Base      *Pointer   `json:"base,omitempty"`
 	// Outcome is a disconnect's: `cleaned` or `absent`, on the provider's word.
 	Outcome string `json:"outcome,omitempty"`
+	// Kind is the row's kind (3c-2b): "" for an account's, `device` for a registration after
+	// install.
+	Kind string `json:"kind,omitempty"`
+	// Revision is the row's revision a ledger command names; Iss and Sub the person it acts for
+	// (the binding's, or an operator order's); Order an operator's cleanup order (3c-2b).
+	Revision int64  `json:"revision,omitempty"`
+	Iss      string `json:"iss,omitempty"`
+	Sub      string `json:"sub,omitempty"`
+	Order    string `json:"order,omitempty"`
+	// Results is a cleanup's outcome per entry it settled (its index: `cleaned` or `absent`), on
+	// the provider's word; an entry it doesn't name stays as it was.
+	Results map[string]string `json:"results,omitempty"`
 }
 
 // LedgerAnswer is a ledger write's answer: the row as it stands after the write.
@@ -174,4 +200,27 @@ type LedgerAnswer struct {
 // LedgerRowsAnswer is GET /v1/ledger/rows's answer.
 type LedgerRowsAnswer struct {
 	Rows []*LedgerRow `json:"rows"`
+}
+
+// LedgerRowAnswer is GET /v1/ledger/row's answer: the row, read uncached, and the trust
+// generation now (3c-2b: a ledger command's targeting rule).
+type LedgerRowAnswer struct {
+	Row        *LedgerRow `json:"row"`
+	Generation int64      `json:"generation"`
+}
+
+// Order is an operator's cleanup order as a host reads it (3c-2b).
+type Order struct {
+	ID        string `json:"id"`
+	Row       string `json:"row"`
+	Revision  int64  `json:"revision"`
+	Network   string `json:"network"`
+	Iss       string `json:"iss"`
+	Sub       string `json:"sub"`
+	ExpiresAt int64  `json:"expiresAt"`
+}
+
+// OrdersAnswer is GET /v1/ledger/orders's answer.
+type OrdersAnswer struct {
+	Orders []Order `json:"orders"`
 }

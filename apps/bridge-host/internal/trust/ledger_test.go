@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -49,6 +50,16 @@ func sessionEntry(identity string) EntrySpec {
 }
 
 func code(err error) string { return LedgerCode(err) }
+
+// cross is a person's cleanup crossing of a row at its revision as read, under command.
+func cross(p ledgerPerson, r *LedgerRow, command string) CleanupCross {
+	return CleanupCross{Network: r.Network, Row: r.ID, Revision: r.Revision, Command: command, Iss: p.iss, Sub: p.sub}
+}
+
+// undo4 takes a store back from schema 4 to 3 (the upgrade tests).
+var undo4 = []string{`DROP TABLE trust_ledger_order`, `DROP INDEX trust_ledger_row_person_seq`,
+	`ALTER TABLE trust_ledger_row DROP COLUMN cleanup_command`, `ALTER TABLE trust_ledger_row DROP COLUMN pending_since`,
+	`ALTER TABLE trust_ledger_entry DROP COLUMN cleanup_seq`}
 
 func ok(t *testing.T) func(*LedgerRow, error) *LedgerRow {
 	return func(r *LedgerRow, err error) *LedgerRow {
@@ -216,16 +227,20 @@ func TestLedgerInstallAgainstCleanup(t *testing.T) {
 	lost := ok(t)(s.SettleLogin(ctx, "fixture", "lost"))
 	before, _ := s.ReservationRevision(ctx, "fixture", shared)
 	// Its cleanup crosses.
-	crossed := ok(t)(s.CrossCleanup(ctx, "fixture", lost.ID, lost.Revision))
+	crossed := ok(t)(s.CrossCleanup(ctx, cross(alice, lost, "cmd-clean-1")))
 	if crossed.State != LedgerCleanupCrossed || crossed.Tries != 1 {
 		t.Fatalf("a cleanup's crossing: %+v", crossed)
 	}
 	if after, _ := s.ReservationRevision(ctx, "fixture", shared); after <= before {
 		t.Fatal("the crossing didn't raise the key's reservation record")
 	}
-	// The same command again (its revision) crosses once.
-	if _, err := s.CrossCleanup(ctx, "fixture", lost.ID, lost.Revision); code(err) != "revision" {
+	// Another command at the same revision crosses once; the same command again is answered as
+	// it stands (its answer was lost).
+	if _, err := s.CrossCleanup(ctx, cross(alice, lost, "cmd-clean-2")); code(err) != "revision" {
 		t.Fatalf("a second crossing at the old revision: %v", err)
+	}
+	if again := ok(t)(s.CrossCleanup(ctx, cross(alice, lost, "cmd-clean-1"))); again.Revision != crossed.Revision || again.Tries != 1 {
+		t.Fatalf("the same crossing again: %+v", again)
 	}
 	// An install holding the same key is refused while the removal may be in flight.
 	ok(t)(s.RecordLoginEffect(ctx, effect(alice, "again", &EntrySpec{Kind: "fixture-key", Step: "fixture/login-key", Policy: PolicyConfirmed, Identity: shared})))
@@ -233,20 +248,20 @@ func TestLedgerInstallAgainstCleanup(t *testing.T) {
 		t.Fatalf("an install against a crossed cleanup: %v", err)
 	}
 	// Settled, the key is free: the install goes on.
-	ok(t)(s.SettleCleanup(ctx, "fixture", lost.ID, crossed.Revision, LedgerCleaned))
+	ok(t)(s.SettleCleanup(ctx, "fixture", lost.ID, "cmd-clean-1", map[int]string{0: EntryCleaned}))
 	r := ok(t)(s.BeginInstall(ctx, Begin{LoginEffect: effect(alice, "again", nil), LoginID: "acct", Origin: OriginMade, Session: sessionEntry(key("s"))}))
 	// The other way: a cleanup holding a key an installing row holds is refused.
 	ok(t)(s.RecordLoginEffect(ctx, effect(alice, "third", &EntrySpec{Kind: "fixture-key", Step: "fixture/login-key", Policy: PolicyConfirmed, Identity: shared})))
 	third := ok(t)(s.SettleLogin(ctx, "fixture", "third"))
-	if _, err := s.CrossCleanup(ctx, "fixture", third.ID, third.Revision); code(err) != "reserved" {
+	if _, err := s.CrossCleanup(ctx, cross(alice, third, "cmd-clean-3")); code(err) != "reserved" {
 		t.Fatalf("a cleanup against an installing row: %v", err)
 	}
 	ok(t)(s.FinishInstall(ctx, "fixture", r.ID, "acct", r.Base))
-	if _, err := s.CrossCleanup(ctx, "fixture", third.ID, third.Revision); code(err) != "reserved" {
+	if _, err := s.CrossCleanup(ctx, cross(alice, third, "cmd-clean-3")); code(err) != "reserved" {
 		t.Fatalf("a cleanup against an installed row: %v", err)
 	}
 	// An installed, installing, released or another state's row is never a cleanup's.
-	if _, err := s.CrossCleanup(ctx, "fixture", r.ID, state(t, s, r.ID).Revision); code(err) != "state" {
+	if _, err := s.CrossCleanup(ctx, cross(alice, state(t, s, r.ID), "cmd-clean-4")); code(err) != "state" {
 		t.Fatalf("a cleanup of an installed row: %v", err)
 	}
 }
@@ -305,18 +320,18 @@ func TestLedgerCleanupTriesAndManualDone(t *testing.T) {
 	ok(t)(s.RecordLoginEffect(ctx, effect(alice, "x", &EntrySpec{Kind: "fixture-key", Step: "fixture/login-key", Policy: PolicyConfirmed, Identity: key("x")})))
 	r := ok(t)(s.SettleLogin(ctx, "fixture", "x"))
 	for i := 1; i <= MaxCleanupTries; i++ {
-		r = ok(t)(s.CrossCleanup(ctx, "fixture", r.ID, r.Revision))
+		r = ok(t)(s.CrossCleanup(ctx, cross(alice, r, fmt.Sprintf("cmd-try-%d", i))))
 		if r.Tries != int64(i) {
 			t.Fatalf("try %d: %+v", i, r)
 		}
 	}
-	if _, err := s.CrossCleanup(ctx, "fixture", r.ID, r.Revision); code(err) != "tries" {
+	if _, err := s.CrossCleanup(ctx, cross(alice, r, "cmd-try-4")); code(err) != "tries" {
 		t.Fatalf("a fourth try: %v", err)
 	}
-	if _, err := s.ManualDone(ctx, "fixture", r.ID, r.Revision-1); code(err) != "revision" {
+	if _, err := s.ManualDone(ctx, ManualReq{Network: "fixture", Row: r.ID, Revision: r.Revision - 1, Command: "cmd-done", Iss: alice.iss, Sub: alice.sub}); code(err) != "revision" {
 		t.Fatalf("manual-done at a stale revision: %v", err)
 	}
-	r = ok(t)(s.ManualDone(ctx, "fixture", r.ID, r.Revision))
+	r = ok(t)(s.ManualDone(ctx, ManualReq{Network: "fixture", Row: r.ID, Revision: r.Revision, Command: "cmd-done", Iss: alice.iss, Sub: alice.sub}))
 	if r.State != LedgerManualDone || r.Pending() {
 		t.Fatalf("manual-done: %+v", r)
 	}
@@ -547,8 +562,8 @@ func TestLedgerUpgradeFromSchema2(t *testing.T) {
 	}
 	ctx := context.Background()
 	r := install(t, s, alice, "a", "acct", OriginMade, key("s"))
-	// Back to schema 2: the column 3 adds dropped, the version set back.
-	for _, q := range []string{`ALTER TABLE trust_ledger_row DROP COLUMN disconnect_command`, `UPDATE trust_version SET version=2`} {
+	// Back to schema 2: what 3 and 4 add dropped, the version set back.
+	for _, q := range append(undo4, `ALTER TABLE trust_ledger_row DROP COLUMN disconnect_command`, `UPDATE trust_version SET version=2`) {
 		if _, err = s.db.Exec(ctx, q); err != nil {
 			t.Fatal(err)
 		}
@@ -564,7 +579,7 @@ func TestLedgerUpgradeFromSchema2(t *testing.T) {
 		t.Fatalf("the row after the upgrade: %+v %v", got, err)
 	}
 	var version int64
-	if err = s.db.QueryRow(ctx, `SELECT version FROM trust_version`).Scan(&version); err != nil || version != 3 {
+	if err = s.db.QueryRow(ctx, `SELECT version FROM trust_version`).Scan(&version); err != nil || version != SchemaVersion {
 		t.Fatalf("the version: %d %v", version, err)
 	}
 	ok(t)(s.BeginDisconnect(ctx, "fixture", r.ID, "acct", "cmd"))

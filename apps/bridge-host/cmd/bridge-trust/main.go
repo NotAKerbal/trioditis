@@ -9,6 +9,16 @@
 //	bridge-trust ledger pointer <network> <login id>
 //	                                          the provider-state ledger's rows, or an account's
 //	                                          pointer, as JSON (read-only; 3c-2)
+//	bridge-trust ledger pending               every pending row: person, network, state, step,
+//	                                          age, policies, tries left (read-only; 3c-2b,
+//	                                          project.sh bridge-ledger)
+//	bridge-trust ledger status                the count of pending rows, the oldest's age, those
+//	                                          pending over 15 minutes and stuck installs, as JSON
+//	                                          (read-only; project.sh status's bridgeLedger)
+//	bridge-trust ledger cleanup <user id> <row>
+//	                                          the operator's cleanup of a person's row (project.sh
+//	                                          bridge-cleanup): the targeting rule checked with the
+//	                                          person named, audited, then run by the row's host
 //
 // Settings, from the environment:
 //
@@ -118,8 +128,14 @@ func run(log zerolog.Logger, args []string) error {
 		// Read-only: the provider-state ledger's rows on a network (3c-2), or an account's
 		// pointer, as JSON on stdout. Rows hold IDs, states and fingerprint digests, never a
 		// credential.
+		switch {
+		case len(args) == 2 && (args[1] == "pending" || args[1] == "status"):
+			return ledgerReport(dataDir, log, args[1], time.Now())
+		case len(args) == 4 && args[1] == "cleanup":
+			return ledgerCleanup(dataDir, log, args[2], args[3])
+		}
 		if len(args) < 3 || (args[1] != "rows" && args[1] != "pointer") || (args[1] == "pointer" && len(args) != 4) {
-			return errors.New("usage: bridge-trust ledger rows <network> [state...] | ledger pointer <network> <login id>")
+			return errors.New("usage: bridge-trust ledger rows <network> [state...] | ledger pointer <network> <login id> | ledger pending | ledger status | ledger cleanup <user id> <row>")
 		}
 		store, err := trust.OpenReadOnly(dataDir, log.With().Str("db_section", "trust").Logger())
 		if err != nil {
@@ -196,6 +212,8 @@ func run(log zerolog.Logger, args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Each pending ledger row, by ID and state, at start and every hour (3c-2b).
+	go svc.LogPending(ctx, time.Hour)
 	bound, waitBind, err := trust.Serve(ctx, bindAddr, svc.BindRoutes(), log)
 	if err != nil {
 		return fmt.Errorf("the bind listener: %w", err)

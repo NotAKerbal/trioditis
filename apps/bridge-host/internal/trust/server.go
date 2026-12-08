@@ -85,6 +85,11 @@ type bindRequest struct {
 	Keys      *trustproto.Keys `json:"keys,omitempty"`
 	Signature string           `json:"signature,omitempty"`
 	Nonce     string           `json:"nonce"`
+	// A page of the person's pending ledger rows (3c-2b): the receipt's page token, the person it
+	// was for, and the last page's cursor (none for the first page).
+	Token  string                 `json:"token,omitempty"`
+	Sub    string                 `json:"sub,omitempty"`
+	Cursor *trustproto.PageCursor `json:"cursor,omitempty"`
 }
 
 // client is the address the limits count: the one the edge appended to X-Forwarded-For (it sets
@@ -129,6 +134,14 @@ func (s *Service) handleBind(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	var binding *Binding
+	if req.Type == "page" {
+		s.handlePage(w, r, state, &req)
+		return
+	}
+	if req.Token != "" || req.Sub != "" || req.Cursor != nil {
+		refuse(w, http.StatusBadRequest, "bad_request")
+		return
+	}
 	switch req.Type {
 	case "bind":
 		if req.Keys == nil || !trustproto.ValidKeys(*req.Keys) {
@@ -176,7 +189,15 @@ func (s *Service) handleBind(w http.ResponseWriter, r *http.Request) {
 		KV: binding.KV, PinEpoch: binding.PinEpoch, Rep: state.Rep, BridgeEpoch: state.BridgeEpoch, Nonce: req.Nonce,
 	}
 	receipt.Sign(s.BSK)
-	answer(w, http.StatusOK, map[string]any{"receipt": receipt})
+	// The receipt carries, under BSK's signature over the same nonce, a bounded summary of the
+	// person's pending ledger rows (3c-2b): they reach the person without Messages' backend.
+	ledger, err := s.ledgerSummary(ctx, binding.Iss, binding.Sub, req.Nonce, receipt)
+	if err != nil {
+		s.Log.Error().Str("error_type", errorType(err)).Msg("The ledger couldn't be read for a receipt")
+		refuse(w, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	answer(w, http.StatusOK, map[string]any{"receipt": receipt, "ledger": ledger})
 }
 
 // storeRefusal answers a refused bind or receipt with its code alone.

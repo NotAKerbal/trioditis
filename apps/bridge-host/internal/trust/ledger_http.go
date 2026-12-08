@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trustproto"
 )
@@ -24,6 +25,13 @@ func (s *Service) LedgerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/ledger/disconnect-begin", s.ledgerHandler(s.handleDisconnectBegin))
 	mux.HandleFunc("POST /v1/ledger/disconnect-settle", s.ledgerHandler(s.handleDisconnectSettle))
 	mux.HandleFunc("GET /v1/ledger/rows", s.handleLedgerRows)
+	// Cleanup as a granted effect (3c-2b): a ledger command's row read uncached (the targeting
+	// rule's), a cleanup's crossing and its settling, manual-done, and the operator's orders.
+	mux.HandleFunc("GET /v1/ledger/row", s.handleLedgerRow)
+	mux.HandleFunc("GET /v1/ledger/orders", s.handleOrders)
+	mux.HandleFunc("POST /v1/ledger/cleanup-cross", s.ledgerHandler(s.handleCleanupCross))
+	mux.HandleFunc("POST /v1/ledger/cleanup-settle", s.ledgerHandler(s.handleCleanupSettle))
+	mux.HandleFunc("POST /v1/ledger/manual-done", s.ledgerHandler(s.handleManualDone))
 }
 
 // The routes' bodies and answers (trustproto's).
@@ -99,7 +107,7 @@ func (s *Service) effectOf(r *http.Request, req *LedgerRequest) (LoginEffect, er
 		return LoginEffect{}, err
 	}
 	return LoginEffect{Iss: iss, Sub: sub, UserID: req.UserID, Network: req.Network, Session: req.Session,
-		CommandID: req.CommandID, Deadline: req.Deadline, Cross: req.Cross, Effect: req.Effect}, nil
+		CommandID: req.CommandID, Deadline: req.Deadline, Cross: req.Cross, Effect: req.Effect, Kind: req.Kind}, nil
 }
 
 func (s *Service) handleLoginEffect(r *http.Request, req *LedgerRequest) (*LedgerRow, error) {
@@ -114,7 +122,7 @@ func (s *Service) handleLoginSettle(r *http.Request, req *LedgerRequest) (*Ledge
 	if !tokenish(req.Session, 128) {
 		return nil, ErrLedgerBadRequest
 	}
-	return s.Store.SettleLogin(r.Context(), req.Network, req.Session)
+	return s.Store.SettleKind(r.Context(), req.Network, rowKind(req.Kind), req.Session)
 }
 
 func (s *Service) handleInstallBegin(r *http.Request, req *LedgerRequest) (*LedgerRow, error) {
@@ -211,4 +219,69 @@ func rowID(id string) bool {
 		}
 	}
 	return true
+}
+
+func (s *Service) handleCleanupCross(r *http.Request, req *LedgerRequest) (*LedgerRow, error) {
+	return s.Store.CrossCleanup(r.Context(), CleanupCross{Network: req.Network, Row: req.Row, Revision: req.Revision,
+		Command: req.CommandID, Iss: req.Iss, Sub: req.Sub, Order: req.Order})
+}
+
+func (s *Service) handleCleanupSettle(r *http.Request, req *LedgerRequest) (*LedgerRow, error) {
+	results := make(map[int]string, len(req.Results))
+	for k, v := range req.Results {
+		idx, err := strconv.Atoi(k)
+		if err != nil || strconv.Itoa(idx) != k {
+			return nil, ErrLedgerBadRequest
+		}
+		results[idx] = v
+	}
+	return s.Store.SettleCleanup(r.Context(), req.Network, req.Row, req.CommandID, results)
+}
+
+func (s *Service) handleManualDone(r *http.Request, req *LedgerRequest) (*LedgerRow, error) {
+	return s.Store.ManualDone(r.Context(), ManualReq{Network: req.Network, Row: req.Row, Revision: req.Revision,
+		Command: req.CommandID, Iss: req.Iss, Sub: req.Sub})
+}
+
+// handleLedgerRow is one row read uncached, with the trust generation now, for a ledger command's
+// targeting rule (at admission and at the last check). A row of another network is not found.
+func (s *Service) handleLedgerRow(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	network, id := q.Get("network"), q.Get("id")
+	if !fenceScope.MatchString(network) || network == AllNetworks || !rowID(id) {
+		refuse(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	row, err := s.Store.LedgerRowByID(r.Context(), id)
+	if err == nil && row.Network != network {
+		err = ErrLedgerNotFound
+	}
+	var gen int64
+	if err == nil {
+		gen, err = s.Store.Generation(r.Context())
+	}
+	if err != nil {
+		s.ledgerRefusal(w, r.URL.Path, err)
+		return
+	}
+	answer(w, http.StatusOK, trustproto.LedgerRowAnswer{Row: row, Generation: gen})
+}
+
+// handleOrders lists a network's operator cleanup orders no host has taken.
+func (s *Service) handleOrders(w http.ResponseWriter, r *http.Request) {
+	network := r.URL.Query().Get("network")
+	if !fenceScope.MatchString(network) || network == AllNetworks {
+		refuse(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	orders, err := s.Store.Orders(r.Context(), network, s.now())
+	if err != nil {
+		s.ledgerRefusal(w, r.URL.Path, err)
+		return
+	}
+	out := trustproto.OrdersAnswer{Orders: []trustproto.Order{}}
+	for _, o := range orders {
+		out.Orders = append(out.Orders, o)
+	}
+	answer(w, http.StatusOK, out)
 }
