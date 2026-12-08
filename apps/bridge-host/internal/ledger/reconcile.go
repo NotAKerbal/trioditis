@@ -68,7 +68,7 @@ func (l *Ledger) Reconcile(ctx context.Context, br *bridgev2.Bridge, live func(s
 		}
 	}
 	for _, r := range rows {
-		if _, busy := l.busy.Load(r.ID); busy {
+		if _, busy := l.state().busy.Load(r.ID); busy {
 			// Between an install's steps in this process: its own steps finish it.
 			installed[r.ID] = true
 			continue
@@ -154,7 +154,7 @@ func (l *Ledger) Reconcile(ctx context.Context, br *bridgev2.Bridge, live func(s
 		if installed[h.LedgerRow] {
 			continue
 		}
-		if _, busy := l.busy.Load(h.LedgerRow); busy {
+		if _, busy := l.state().busy.Load(h.LedgerRow); busy {
 			continue
 		}
 		if err := cfg.Store.DeleteLedgerRow(ctx, cfg.Network, h.LoginID, h.Kind, h.LedgerRow); err != nil {
@@ -192,7 +192,7 @@ func (l *Ledger) Reconcile(ctx context.Context, br *bridgev2.Bridge, live func(s
 // installingAccount says an install of this process is between its steps for the account.
 func (l *Ledger) installingAccount(loginID string) bool {
 	found := false
-	l.inflight.Range(func(_, v any) bool {
+	l.state().inflight.Range(func(_, v any) bool {
 		if v.(string) == loginID {
 			found = true
 			return false

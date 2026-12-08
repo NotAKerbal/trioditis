@@ -292,9 +292,15 @@ func (l *login) step(ctx context.Context, name string, body map[string]string) (
 
 // register makes a thing at the provider whose identity the host knows before the step leaves: it
 // keeps its secret material and names its identity first, so the ledger holds both even if the
-// answer is lost.
-func (l *login) register(ctx context.Context, step, kind string) error {
+// answer is lost. A key's ID follows from the account (as a recovery login unlocks the key an
+// earlier one registered: a later login of the account registers the same key, which its install
+// adopts); a secret's is new each time.
+func (l *login) register(ctx context.Context, step, kind, username string) error {
 	id, secret := randomHex(16), randomHex(32)
+	if kind == fingerprint.KindFixtureKey {
+		sum := sha256.Sum256([]byte("fixture-key/" + username))
+		id = hex.EncodeToString(sum[:16])
+	}
 	if err := effect.KeepMaterial(ctx, kind, []byte(secret)); err != nil {
 		l.n.notWritten(ctx, "login-"+step, err)
 		return err
@@ -331,10 +337,10 @@ func (l *login) SubmitUserInput(ctx context.Context, input map[string]string) (*
 	}
 	switch l.flow {
 	case FlowKeys:
-		if err := l.register(ctx, "key", fingerprint.KindFixtureKey); err != nil {
+		if err := l.register(ctx, "key", fingerprint.KindFixtureKey, username); err != nil {
 			return nil, err
 		}
-		if err := l.register(ctx, "secret", fingerprint.KindFixtureSecret); err != nil {
+		if err := l.register(ctx, "secret", fingerprint.KindFixtureSecret, username); err != nil {
 			return nil, err
 		}
 	case FlowPIN:
@@ -395,8 +401,12 @@ func (l *login) Cancel() {
 	}
 }
 
-// StallAt holds the caller at a named point while it is held (the host's ledger steps).
-func (n *Network) StallAt(ctx context.Context, point string) { n.stalls.wait(ctx, point) }
+// StallAt holds the caller at a named point while it is held (the host's ledger steps). It holds
+// even once the caller's context ends: a check that kills the process there wants it never to go
+// on.
+func (n *Network) StallAt(ctx context.Context, point string) {
+	n.stalls.wait(context.WithoutCancel(ctx), point)
+}
 
 // Client is one login's connection to the test connector.
 type Client struct {
@@ -460,7 +470,7 @@ func (c *Client) Disconnect() {
 }
 
 func (c *Client) IsLoggedIn() bool                 { return true }
-func (c *Client) LogoutRemote(ctx context.Context) {}
+func (c *Client) LogoutRemote(ctx context.Context) { c.n.call("logoutRemote") }
 func (c *Client) self() networkid.UserID           { return networkid.UserID(c.login.ID) }
 func (c *Client) IsThisUser(_ context.Context, userID networkid.UserID) bool {
 	return userID == c.self()

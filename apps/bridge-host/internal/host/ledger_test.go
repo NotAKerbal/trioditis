@@ -1,0 +1,548 @@
+package host
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"maunium.net/go/mautrix/bridgev2/networkid"
+
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/command"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ledger"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/protocol"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/store"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trust"
+)
+
+// The provider-state ledger on a gated core-mode host (ADR 0016 of the v2 repository, phase 3
+// slice 3c-2): login transactions, the install commit across two stores, replacement, the
+// reconciler and adoption, through the fixture's login styles and its fake provider.
+
+const ledgerNet = "testnet"
+
+// shortLedger shortens the fence's drain and the ledger's slow retries for a test.
+func shortLedger(t *testing.T, retryEvery time.Duration) {
+	drain, retry := effect.DrainLimit, ledger.RetryEvery
+	effect.DrainLimit, ledger.RetryEvery = 300*time.Millisecond, retryEvery
+	t.Cleanup(func() { effect.DrainLimit, ledger.RetryEvery = drain, retry })
+}
+
+// beginLogin sends a connect for flow and waits for its input step.
+func (g *gatedHarness) beginLogin(flow string) (string, string) {
+	g.t.Helper()
+	connect := g.trust.newCommand(g.alice, command.KindConnect)
+	connect.Network, connect.Flow = ledgerNet, flow
+	g.mustCommand(g.trust.signed(g.t, g.alice, connect, signedOpts{}))
+	session := connect.CommandID
+	step := g.gw.waitFor(g.t, "the login's input step", func(e *protocol.Event) bool {
+		return e.Type == protocol.EventLoginStep && e.LoginSessionID == session && e.Step.Type == protocol.StepUserInput
+	}).Step
+	return session, step.StepID
+}
+
+// submit answers a login's input step; grantMod edits its grant (a short deadline).
+func (g *gatedHarness) submit(session, stepID string, input map[string]string, grantMod func(h, c map[string]any)) {
+	g.t.Helper()
+	cmd := g.trust.newCommand(g.alice, command.KindLoginInput)
+	cmd.Network, cmd.Session, cmd.Step = ledgerNet, session, stepID
+	env := g.sealForBridge("alice", session+"/"+stepID, protocol.LoginSubmitPlaintext{Input: input})
+	cmd.Payload = sealedHash(env)
+	g.mustCommand(g.trust.signed(g.t, g.alice, cmd, signedOpts{sealed: env, grantMod: grantMod}))
+}
+
+func (g *gatedHarness) loginEnded(session string, typ string) *protocol.LoginStep {
+	g.t.Helper()
+	return g.gw.waitFor(g.t, "the login's end", func(e *protocol.Event) bool {
+		return e.Type == protocol.EventLoginStep && e.LoginSessionID == session && e.Step.Type == typ
+	}).Step
+}
+
+// login runs a login to its install and returns its session.
+func (g *gatedHarness) login(flow string, input map[string]string) string {
+	g.t.Helper()
+	session, step := g.beginLogin(flow)
+	g.submit(session, step, input, nil)
+	g.loginEnded(session, protocol.StepComplete)
+	return session
+}
+
+func (g *gatedHarness) row(session string) *trust.LedgerRow {
+	g.t.Helper()
+	r, err := g.trust.ledger.LoginRow(context.Background(), ledgerNet, session)
+	if err != nil {
+		g.t.Fatalf("the login's ledger row: %v", err)
+	}
+	return r
+}
+
+func (g *gatedHarness) rowByID(id string) *trust.LedgerRow {
+	g.t.Helper()
+	r, err := g.trust.ledger.LedgerRowByID(context.Background(), id)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return r
+}
+
+// steps lists the login steps the provider received for a session, in order.
+func (g *gatedHarness) steps(session string) []string {
+	var out []string
+	for _, r := range g.prov.Records() {
+		if r.Type == "login-step" && r.Session == session {
+			out = append(out, r.ID)
+		}
+	}
+	return out
+}
+
+// hasAccount says the host holds an account for loginID, in user_login or its ledger host row.
+func (g *gatedHarness) hasAccount(loginID string) bool {
+	ctx := context.Background()
+	if _, err := g.host.Store.LedgerRow(ctx, ledgerNet, loginID, store.LedgerKindAccount); err == nil {
+		return true
+	}
+	ul, err := g.host.Bridge.DB.UserLogin.GetByID(ctx, networkid.UserLoginID(loginID))
+	return err == nil && ul != nil
+}
+
+// snapshot copies the host's database (a backup's, as a restore brings it back).
+func (g *gatedHarness) snapshot() string {
+	g.t.Helper()
+	path := filepath.Join(g.t.TempDir(), "snapshot.db")
+	if _, err := g.host.DB.Exec(context.Background(), `VACUUM INTO '`+path+`'`); err != nil {
+		g.t.Fatal(err)
+	}
+	return path
+}
+
+// restart stops the host and starts another on the same folder; with restore, its database is
+// first replaced by a snapshot.
+func (g *gatedHarness) restart(restore string) {
+	g.t.Helper()
+	dir := g.harness.dir
+	g.host.Stop()
+	if restore != "" {
+		db := filepath.Join(dir, ledgerNet+".db")
+		for _, suffix := range []string{"-wal", "-shm"} {
+			_ = os.Remove(db + suffix)
+		}
+		data, err := os.ReadFile(restore)
+		if err != nil {
+			g.t.Fatal(err)
+		}
+		if err = os.WriteFile(db, data, 0o600); err != nil {
+			g.t.Fatal(err)
+		}
+	}
+	g.harness = gatedHost(g.t, dir, g.gw, g.trust, g.hold, g.sockets, g.web, g.offset)
+	g.t.Cleanup(g.host.Stop)
+}
+
+// crash ends the host as a crash would at the point its work is held: the trust service stops
+// answering first, so nothing the old process does afterwards lands there, and its slow retries
+// (RetryEvery) never come round in the test; then a new host starts on the same database.
+func (g *gatedHarness) crash() {
+	g.t.Helper()
+	g.trust.down.Store(true)
+	dir := g.harness.dir
+	g.host.Stop()
+	// The old process's quick retries run out against the stopped service.
+	time.Sleep(2 * time.Second)
+	g.trust.down.Store(false)
+	g.harness = gatedHost(g.t, dir, g.gw, g.trust, g.hold, g.sockets, g.web, g.offset)
+	g.t.Cleanup(g.host.Stop)
+}
+
+// A login transaction is one effect: once its first state-changing byte may have left, whatever
+// ends it short of an install (the fence revoking its lease, its deadline, a crash) settles it
+// unknown, durably. No retry or later step of it reaches the provider, nothing is installed, and
+// the row survives a restart and a restore of the host's database. Each of the fixture's login
+// styles, the provider taking the state-changing step and withholding its answer.
+func TestLoginTransactionsArePoisoned(t *testing.T) {
+	styles := []struct {
+		flow, withheld string
+		input          map[string]string
+		// steps is what the provider holds for the session once it ends; entries the row's
+		// entry kinds.
+		steps   []string
+		entries []string
+	}{
+		{testconnector.FlowUsername, "username", map[string]string{"username": "u-%d"}, []string{"username"}, []string{"fixture-session"}},
+		{testconnector.FlowCookies, "cookies", map[string]string{"cookie": "c%d:secret"}, []string{"cookies"}, []string{"fixture-client"}},
+		{testconnector.FlowKeys, "secret", map[string]string{"username": "k-%d"}, []string{"key", "secret"}, []string{"fixture-key", "fixture-secret"}},
+		{testconnector.FlowPIN, "pin", map[string]string{"username": "p-%d", "pin": "1234"}, []string{"pin"}, []string{"fixture-pin"}},
+	}
+	endings := []string{"fence", "deadline", "crash"}
+	n := 0
+	for _, st := range styles {
+		for _, ending := range endings {
+			t.Run(st.flow+"/"+ending, func(t *testing.T) {
+				shortLedger(t, time.Hour)
+				g := startGated(t)
+				g.t = t
+				n++
+				input := map[string]string{}
+				for k, v := range st.input {
+					input[k] = v
+					if k != "pin" {
+						input[k] = fmt.Sprintf(v, n)
+					}
+				}
+				loginID := input["username"]
+				if loginID == "" {
+					loginID = fmt.Sprintf("c%d", n)
+				}
+				before := g.snapshot()
+				g.prov.Set("withhold-login-"+st.withheld, true)
+				session, step := g.beginLogin(st.flow)
+				var mod func(h, c map[string]any)
+				if ending == "deadline" {
+					mod = func(_, c map[string]any) { c["exp"] = c["iat"].(int64) + 3 }
+				}
+				g.submit(session, step, input, mod)
+				waitUntil(t, "the withheld step at the provider", 10*time.Second, func() bool {
+					s := g.steps(session)
+					return len(s) > 0 && s[len(s)-1] == st.withheld
+				})
+				if r := g.row(session); r.State != trust.LedgerCrossed {
+					t.Fatalf("while the answer is withheld the row is %s", r.State)
+				}
+				switch ending {
+				case "fence":
+					g.trust.fenced.Store(true)
+					g.loginEnded(session, protocol.StepError)
+					g.trust.fenced.Store(false)
+				case "deadline":
+					g.loginEnded(session, protocol.StepError)
+				case "crash":
+					g.crash()
+				}
+				g.prov.Set("withhold-login-"+st.withheld, false)
+				waitUntil(t, "the row settled", 10*time.Second, func() bool { return g.row(session).State != trust.LedgerCrossed })
+				r := g.row(session)
+				if r.State != trust.LedgerUnknown || !r.Pending() || len(r.Entries) != len(st.entries) {
+					t.Fatalf("the poisoned login's row: %+v", r)
+				}
+				for i, kind := range st.entries {
+					if r.Entries[i].Kind != kind || r.Entries[i].State != trust.EntryPending {
+						t.Fatalf("entry %d: %+v", i, r.Entries[i])
+					}
+				}
+				if st.flow == testconnector.FlowKeys {
+					// The key and the secret were named before their steps left, and their material
+					// kept.
+					if r.Entries[0].Identity == "" || r.Entries[1].Identity == "" {
+						t.Fatalf("an identity saved before its step wasn't kept: %+v", r.Entries)
+					}
+					kinds, _ := g.host.Store.LedgerMaterialKinds(context.Background(), r.ID)
+					if fmt.Sprint(kinds) != "[fixture-key fixture-secret]" {
+						t.Fatalf("material kept: %v", kinds)
+					}
+				}
+				// Nothing more of the login reaches the provider, and nothing is installed.
+				time.Sleep(time.Second)
+				if got := g.steps(session); fmt.Sprint(got) != fmt.Sprint(st.steps) {
+					t.Fatalf("the provider holds %v for the login, want %v", got, st.steps)
+				}
+				if g.hasAccount(loginID) {
+					t.Fatal("a poisoned login installed an account")
+				}
+				// The row survives a restart, and a restore of the host's database from before
+				// the login.
+				g.restart("")
+				g.restart(before)
+				if again := g.row(session); again.State != trust.LedgerUnknown || again.Revision != r.Revision {
+					t.Fatalf("after a restart and a restore: %+v", again)
+				}
+				if g.hasAccount(loginID) {
+					t.Fatal("an account after the restore")
+				}
+				// And the same login session never goes on: a later effect of it is refused.
+				p := &effect.Permit{UserID: "alice", LoginSession: session, CommandID: "cmd_later_effect_000", GrantExp: time.Now().Add(time.Minute).Unix()}
+				if err := ledger.Process().Effect(context.Background(), p, effect.Declare("fixture/login-step", effect.ClassLogin), nil, ""); trust.LedgerCode(err) != "state" {
+					t.Fatalf("a later effect of the poisoned login: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// A login revoked before its first state-changing byte left, even after its dial, fails, and a
+// new login goes ahead.
+func TestALoginRevokedBeforeItCrossedFails(t *testing.T) {
+	shortLedger(t, time.Hour)
+	g := startGated(t)
+	stalls := g.net.Stalls()
+	stalls.Hold("before-check-login-step")
+	session, step := g.beginLogin(testconnector.FlowUsername)
+	g.submit(session, step, map[string]string{"username": "revoked"}, nil)
+	waitUntil(t, "the stall", 10*time.Second, func() bool { return stalls.Reached("before-check-login-step") > 0 })
+	if r := g.row(session); r.State != trust.LedgerOpen {
+		t.Fatalf("after the login's dial: %+v", r)
+	}
+	g.trust.fenced.Store(true)
+	waitUntil(t, "the fence", 5*time.Second, func() bool { s, _ := effect.Process().Fence.State(effect.HostScope); return s == effect.Fenced })
+	stalls.Release("before-check-login-step")
+	g.loginEnded(session, protocol.StepError)
+	waitUntil(t, "the row settled", 5*time.Second, func() bool { return g.row(session).State != trust.LedgerOpen })
+	if r := g.row(session); r.State != trust.LedgerFailed || len(r.Entries) != 0 {
+		t.Fatalf("a login that never crossed: %+v", r)
+	}
+	if len(g.steps(session)) != 0 {
+		t.Fatal("the refused step reached the provider")
+	}
+	g.trust.fenced.Store(false)
+	waitUntil(t, "the lift", 5*time.Second, func() bool { s, _ := effect.Process().Fence.State(effect.HostScope); return s == effect.Open })
+	again := g.login(testconnector.FlowUsername, map[string]string{"username": "revoked"})
+	if r := g.row(again); r.State != trust.LedgerInstalled || r.LoginID != "revoked" {
+		t.Fatalf("the next login: %+v", r)
+	}
+}
+
+// The install commit: the host killed just before and just after each of its three writes. After
+// a restart the reconciler leaves the two stores agreeing and removes nothing wrongly.
+func TestInstallCommitAcrossACrash(t *testing.T) {
+	cases := []struct {
+		point string
+		// want is the row's state after the restart; account whether the host then holds it.
+		want    string
+		account bool
+	}{
+		{"ledger-before-begin", trust.LedgerUnknown, false},
+		{"ledger-after-begin", trust.LedgerUnknown, false},
+		{"ledger-before-commit", trust.LedgerUnknown, false},
+		{"ledger-after-commit", trust.LedgerInstalled, true},
+		{"ledger-after-finish", trust.LedgerInstalled, true},
+	}
+	for i, c := range cases {
+		t.Run(c.point, func(t *testing.T) {
+			shortLedger(t, time.Hour)
+			g := startGated(t)
+			loginID := fmt.Sprintf("crash-%d", i)
+			stalls := g.net.Stalls()
+			stalls.Hold(c.point)
+			session, step := g.beginLogin(testconnector.FlowUsername)
+			g.submit(session, step, map[string]string{"username": loginID}, nil)
+			waitUntil(t, "the stall", 10*time.Second, func() bool { return stalls.Reached(c.point) > 0 })
+			hellos := g.accountHellos(loginID)
+			g.abandon()
+			waitUntil(t, "the reconciler", 10*time.Second, func() bool { return g.row(session).State == c.want })
+			r := g.row(session)
+			if g.hasAccount(loginID) != c.account {
+				t.Fatalf("after the restart the host %s the account; the row is %+v", map[bool]string{true: "holds", false: "doesn't hold"}[!c.account], r)
+			}
+			ptr, installing, _ := g.trust.ledger.AccountPointer(context.Background(), ledgerNet, loginID)
+			if installing || (c.account && ptr.Row != r.ID) || (!c.account && ptr.Row != "") {
+				t.Fatalf("the pointer: %+v installing=%v; the row %+v", ptr, installing, r)
+			}
+			if c.account {
+				waitUntil(t, "the account connected", 10*time.Second, func() bool { return g.accountHellos(loginID) > hellos })
+			} else {
+				time.Sleep(500 * time.Millisecond)
+				if g.accountHellos(loginID) != hellos {
+					t.Fatal("an account the ledger doesn't hold connected")
+				}
+			}
+		})
+	}
+}
+
+// abandon ends the host as a crash would at the point its work is held: that work never goes on
+// (the fixture's ledger stalls hold through the end of their context, and the old process is
+// only told to stop, never waited for), and a new host starts on a copy of what its database had
+// committed (a transaction still open isn't in it).
+func (g *gatedHarness) abandon() {
+	g.t.Helper()
+	snap := g.snapshot()
+	old := g.harness
+	dir := g.t.TempDir()
+	data, err := os.ReadFile(snap)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, ledgerNet+".db"), data, 0o600); err != nil {
+		g.t.Fatal(err)
+	}
+	g.t.Cleanup(func() {
+		// Told to stop, never waited for: one stalled inside an install may never stop.
+		if old.host.stopping.CompareAndSwap(false, true) {
+			go old.host.stop()
+		}
+	})
+	g.harness = gatedHost(g.t, dir, g.gw, g.trust, g.hold, g.sockets, g.web, g.offset)
+	g.t.Cleanup(g.host.Stop)
+}
+
+// accountHellos counts an account's connections to the provider.
+func (g *gatedHarness) accountHellos(loginID string) int {
+	n := 0
+	for _, r := range g.prov.Records() {
+		if r.Type == "hello" && r.Role == "account" && r.Session == loginID {
+			n++
+		}
+	}
+	return n
+}
+
+// The trust service stopped between the install's writes: step 3 waits for it, retried, and the
+// account makes no dial until both stores agree.
+func TestInstallWaitsForTheTrustServiceBetweenItsWrites(t *testing.T) {
+	shortLedger(t, 300*time.Millisecond)
+	g := startGated(t)
+	stalls := g.net.Stalls()
+	stalls.Hold("ledger-after-commit")
+	session, step := g.beginLogin(testconnector.FlowUsername)
+	g.submit(session, step, map[string]string{"username": "between"}, nil)
+	waitUntil(t, "the stall", 10*time.Second, func() bool { return stalls.Reached("ledger-after-commit") > 0 })
+	g.trust.down.Store(true)
+	stalls.Release("ledger-after-commit")
+	time.Sleep(2 * time.Second)
+	if g.accountHellos("between") != 0 {
+		t.Fatal("the account connected while its stores disagreed")
+	}
+	g.trust.down.Store(false)
+	waitUntil(t, "step 3 landed", 10*time.Second, func() bool { return g.row(session).State == trust.LedgerInstalled })
+	waitUntil(t, "the account connected", 10*time.Second, func() bool { return g.accountHellos("between") > 0 })
+}
+
+// Replacement: a reinstall of an account supersedes the row of the session it made (pending, to
+// be cleaned) or releases one the person pasted; while it installs, the account acts for no one.
+func TestReplacementAndTheFreeze(t *testing.T) {
+	shortLedger(t, time.Hour)
+	g := startGated(t)
+	ctx := context.Background()
+	first, err := g.host.Store.LedgerRow(ctx, ledgerNet, string(aliceLogin), store.LedgerKindAccount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := g.rowByID(first); r.State != trust.LedgerInstalled || r.Origin != trust.OriginMade {
+		t.Fatalf("the first install: %+v", r)
+	}
+	// Held between step 1 and step 2: the account is frozen (its keep-alives refused).
+	stalls := g.net.Stalls()
+	stalls.Hold("ledger-after-begin")
+	session, step := g.beginLogin(testconnector.FlowUsername)
+	g.submit(session, step, map[string]string{"username": string(aliceLogin)}, nil)
+	waitUntil(t, "the stall", 10*time.Second, func() bool { return stalls.Reached("ledger-after-begin") > 0 })
+	time.Sleep(400 * time.Millisecond)
+	pings := g.count("ping")
+	time.Sleep(time.Second)
+	if g.count("ping") != pings {
+		t.Fatal("a frozen account's keep-alives reached the provider")
+	}
+	stalls.Release("ledger-after-begin")
+	g.loginEnded(session, protocol.StepComplete)
+	second := g.row(session)
+	if second.State != trust.LedgerInstalled || second.Base.Row != first {
+		t.Fatalf("the reinstall: %+v", second)
+	}
+	if old := g.rowByID(first); old.State != trust.LedgerSuperseded || !old.Pending() {
+		t.Fatalf("the replaced row: %+v", old)
+	}
+	if row, _ := g.host.Store.LedgerRow(ctx, ledgerNet, string(aliceLogin), store.LedgerKindAccount); row != second.ID {
+		t.Fatalf("the host row names %s", row)
+	}
+	waitUntil(t, "keep-alives again", 5*time.Second, func() bool { return g.count("ping") > pings })
+	// A pasted session replaced by the same cookie: released, never cleaned.
+	pasted := g.login(testconnector.FlowCookies, map[string]string{"cookie": "carol:secret"})
+	again := g.login(testconnector.FlowCookies, map[string]string{"cookie": "carol:secret"})
+	if r := g.row(pasted); r.State != trust.LedgerReleased || r.Pending() || r.Origin != trust.OriginPasted {
+		t.Fatalf("the pasted row replaced: %+v", r)
+	}
+	if r := g.row(again); r.State != trust.LedgerInstalled {
+		t.Fatalf("the second pasted install: %+v", r)
+	}
+	// Disconnected: the row cleaned, the pointer cleared, the host row gone.
+	logout := g.trust.newCommand(g.alice, command.KindDisconnect)
+	logout.Account = g.account
+	g.mustCommand(g.trust.signed(t, g.alice, logout, signedOpts{}))
+	waitUntil(t, "the row cleaned", 10*time.Second, func() bool { return g.rowByID(second.ID).State == trust.LedgerCleaned })
+	if ptr, _, _ := g.trust.ledger.AccountPointer(ctx, ledgerNet, string(aliceLogin)); ptr.Row != "" {
+		t.Fatalf("the pointer after a disconnect: %+v", ptr)
+	}
+	if _, err := g.host.Store.LedgerRow(ctx, ledgerNet, string(aliceLogin), store.LedgerKindAccount); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the host row after a disconnect: %v", err)
+	}
+}
+
+// A host database restored from before a reinstall: the restored account (its row superseded) is
+// deleted locally with no remote logout, the newer row, installed with no host account, goes
+// unknown, and the superseded row stays pending: nothing is stranded.
+func TestARestoreFromBeforeAReinstall(t *testing.T) {
+	shortLedger(t, time.Hour)
+	g := startGated(t)
+	ctx := context.Background()
+	first, _ := g.host.Store.LedgerRow(ctx, ledgerNet, string(aliceLogin), store.LedgerKindAccount)
+	backup := g.snapshot()
+	second := g.row(g.login(testconnector.FlowUsername, map[string]string{"username": string(aliceLogin)}))
+	g.restart(backup)
+	waitUntil(t, "the reconciler", 10*time.Second, func() bool { return g.rowByID(second.ID).State == trust.LedgerUnknown })
+	if g.hasAccount(string(aliceLogin)) {
+		t.Fatal("the restored account wasn't deleted locally")
+	}
+	if g.net.Calls()["logoutRemote"] != 0 {
+		t.Fatal("a stale account was logged out at the provider")
+	}
+	if old := g.rowByID(first); old.State != trust.LedgerSuperseded || !old.Pending() {
+		t.Fatalf("the superseded row after the restore: %+v", old)
+	}
+	if r := g.rowByID(second.ID); !r.Pending() {
+		t.Fatalf("the newer row after the restore: %+v", r)
+	}
+	if ptr, _, _ := g.trust.ledger.AccountPointer(ctx, ledgerNet, string(aliceLogin)); ptr.Row != "" {
+		t.Fatalf("the pointer after the restore: %+v", ptr)
+	}
+	hellos := g.accountHellos(string(aliceLogin))
+	time.Sleep(500 * time.Millisecond)
+	if g.accountHellos(string(aliceLogin)) != hellos {
+		t.Fatal("the restored account connected")
+	}
+	// The person connects again: a new install, from no base. (The restored journal is behind
+	// what the gateway acknowledged, so this reads the ledger and the provider, not the events;
+	// the fixture's step ID is fixed.)
+	connect := g.trust.newCommand(g.alice, command.KindConnect)
+	connect.Network = ledgerNet
+	g.mustCommand(g.trust.signed(t, g.alice, connect, signedOpts{}))
+	waitUntil(t, "the new login's row", 10*time.Second, func() bool {
+		_, err := g.trust.ledger.LoginRow(ctx, ledgerNet, connect.CommandID)
+		return err == nil
+	})
+	g.submit(connect.CommandID, "testnet.username", map[string]string{"username": string(aliceLogin)}, nil)
+	waitUntil(t, "connected again", 10*time.Second, func() bool { return g.row(connect.CommandID).State == trust.LedgerInstalled })
+	if third := g.row(connect.CommandID); third.Base.Row != "" {
+		t.Fatalf("connecting again: %+v", third)
+	}
+	waitUntil(t, "the account connected", 10*time.Second, func() bool { return g.accountHellos(string(aliceLogin)) > hellos })
+}
+
+// Adoption is effect-specific: a later login of the account registers the same key, and its
+// install adopts only that entry of the earlier, poisoned row; the secret it lost keeps its
+// warning.
+func TestAdoptionOfAnEarlierLoginsKey(t *testing.T) {
+	shortLedger(t, time.Hour)
+	g := startGated(t)
+	g.prov.Set("withhold-login-secret", true)
+	session, step := g.beginLogin(testconnector.FlowKeys)
+	g.submit(session, step, map[string]string{"username": "dora"}, func(_, c map[string]any) { c["exp"] = c["iat"].(int64) + 3 })
+	g.loginEnded(session, protocol.StepError)
+	g.prov.Set("withhold-login-secret", false)
+	waitUntil(t, "the row settled", 5*time.Second, func() bool { return g.row(session).State == trust.LedgerUnknown })
+	later := g.row(g.login(testconnector.FlowKeys, map[string]string{"username": "dora"}))
+	earlier := g.row(session)
+	if later.State != trust.LedgerInstalled || earlier.State != trust.LedgerUnknown {
+		t.Fatalf("after the later login: %+v / %+v", later, earlier)
+	}
+	if earlier.Entries[0].Kind != "fixture-key" || earlier.Entries[0].State != trust.EntryReleased ||
+		earlier.Entries[1].Kind != "fixture-secret" || earlier.Entries[1].State != trust.EntryPending {
+		t.Fatalf("adoption of the key alone: %+v", earlier.Entries)
+	}
+	if later.Entries[0].Identity != earlier.Entries[0].Identity {
+		t.Fatal("the later login registered another key")
+	}
+}

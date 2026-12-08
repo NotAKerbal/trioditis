@@ -63,18 +63,32 @@ var (
 // Ledger is the process's ledger: bridgev2's hook and the gate's Logins point at it, and each
 // host configures it as it starts.
 type Ledger struct {
-	cfg   atomic.Pointer[Config]
+	cfg atomic.Pointer[Config]
+	st  atomic.Pointer[state]
+	wg  sync.WaitGroup
+}
+
+// state is what a host's ledger holds in memory, made afresh at each host's start (a process has
+// one host; tests start several in a row, and a crash loses all of it).
+type state struct {
 	locks Locks
 	// rows is each login session's row as the trust service last answered (its keys, for the
 	// install's key locks).
 	rows sync.Map // session → *trust.LedgerRow
-	// busy is the rows an install of this process is between its steps for (the reconciler
-	// leaves them alone).
+	// busy is the rows an install of this host is between its steps for (the reconciler leaves
+	// them alone).
 	busy sync.Map // row ID → struct{}
-	// inflight is the accounts an install of this process holds the lock of (the reconciler
-	// leaves their host accounts alone).
+	// inflight is the accounts an install of this host holds the lock of (the reconciler leaves
+	// their host accounts alone).
 	inflight sync.Map // *install token → login ID
-	wg       sync.WaitGroup
+}
+
+func (l *Ledger) state() *state {
+	if s := l.st.Load(); s != nil {
+		return s
+	}
+	l.st.CompareAndSwap(nil, &state{})
+	return l.st.Load()
 }
 
 var process = &Ledger{}
@@ -90,8 +104,9 @@ func Install() {
 	installOnce.Do(func() { bridgev2.SetLoginLedger(process) })
 }
 
-// Configure sets the host's ledger.
+// Configure sets the host's ledger, with nothing in memory from an earlier host.
 func (l *Ledger) Configure(cfg Config) {
+	l.st.Store(&state{})
 	l.cfg.Store(&cfg)
 }
 
@@ -184,7 +199,7 @@ func (l *Ledger) Effect(ctx context.Context, p *effect.Permit, site effect.Site,
 			Msg("A login effect's ledger record was refused")
 		return err
 	}
-	l.rows.Store(p.LoginSession, row)
+	l.state().rows.Store(p.LoginSession, row)
 	return nil
 }
 
@@ -205,7 +220,7 @@ func (l *Ledger) Material(ctx context.Context, p *effect.Permit, kind string, se
 	if err != nil {
 		return err
 	}
-	l.rows.Store(p.LoginSession, row)
+	l.state().rows.Store(p.LoginSession, row)
 	return l.keep(ctx, p.UserID, row.ID, kind, secret)
 }
 
@@ -225,7 +240,7 @@ func (l *Ledger) SettleLogin(ctx context.Context, session string) error {
 	if !cfg.Enabled || session == "" {
 		return nil
 	}
-	defer l.rows.Delete(session)
+	defer l.state().rows.Delete(session)
 	row, err := l.write(context.WithoutCancel(ctx), "login-settle", trust.LedgerRequest{Network: cfg.Network, Session: session})
 	if trust.LedgerCode(err) == "not_found" {
 		return nil
@@ -240,7 +255,7 @@ func (l *Ledger) SettleLogin(ctx context.Context, session string) error {
 // locks, in the one order, the login's row goes installing with its base. The connector names
 // the session on ctx (effect.WithInstallSession); an install without one is refused.
 func (l *Ledger) Begin(ctx context.Context, login *database.UserLogin) (bridgev2.LedgerInstall, error) {
-	cfg := l.config()
+	cfg, st := l.config(), l.state()
 	if !cfg.Enabled {
 		return noInstall{}, nil
 	}
@@ -253,17 +268,17 @@ func (l *Ledger) Begin(ctx context.Context, login *database.UserLogin) (bridgev2
 		return nil, errors.New("ledger: an install must name the session it holds")
 	}
 	keys := []string{sess.Identity}
-	if raw, ok := l.rows.Load(p.LoginSession); ok {
+	if raw, ok := st.rows.Load(p.LoginSession); ok {
 		keys = append(keys, raw.(*trust.LedgerRow).Keys()...)
 	}
-	unlock, err := l.locks.Acquire(ctx, AccountLock(cfg.Network, string(login.ID)), cfg.Network, keys)
+	unlock, err := st.locks.Acquire(ctx, AccountLock(cfg.Network, string(login.ID)), cfg.Network, keys)
 	if err != nil {
 		return nil, err
 	}
 	token := new(byte)
-	l.inflight.Store(token, string(login.ID))
+	st.inflight.Store(token, string(login.ID))
 	release := func() {
-		l.inflight.Delete(token)
+		st.inflight.Delete(token)
 		unlock()
 	}
 	cfg.stall(ctx, "ledger-before-begin")
@@ -275,11 +290,11 @@ func (l *Ledger) Begin(ctx context.Context, login *database.UserLogin) (bridgev2
 		cfg.Log.Warn().Str("code", trust.LedgerCode(err)).Str("command_id", p.CommandID).Msg("An install's first step was refused")
 		return nil, fmt.Errorf("ledger: step 1: %w", err)
 	}
-	l.busy.Store(row.ID, struct{}{})
-	l.rows.Delete(p.LoginSession)
+	st.busy.Store(row.ID, struct{}{})
+	st.rows.Delete(p.LoginSession)
 	cfg.Log.Info().Str("row", row.ID).Str("base", row.Base.Row).Msg("Install: the ledger row is installing")
 	cfg.stall(ctx, "ledger-after-begin")
-	return &install{l: l, cfg: cfg, row: row, userID: p.UserID, loginID: string(login.ID), material: sess.Material, release: release}, nil
+	return &install{l: l, st: st, cfg: cfg, row: row, userID: p.UserID, loginID: string(login.ID), material: sess.Material, release: release}, nil
 }
 
 type noInstall struct{}
@@ -290,6 +305,7 @@ func (noInstall) Abort(context.Context)        {}
 
 type install struct {
 	l        *Ledger
+	st       *state
 	cfg      *Config
 	row      *trust.LedgerRow
 	userID   string
@@ -350,7 +366,7 @@ func (i *install) finish(ctx context.Context) bool {
 		// A stale finalizer: its account acts for no one, and the reconciler settles it.
 		i.cfg.Log.Warn().Str("row", i.row.ID).Str("code", trust.LedgerCode(err)).Msg("Install: step 3 was refused; the account stays fenced")
 	}
-	i.l.busy.Delete(i.row.ID)
+	i.st.busy.Delete(i.row.ID)
 	i.release()
 	return true
 }
@@ -383,7 +399,7 @@ func (i *install) abort(ctx context.Context) bool {
 	} else {
 		i.cfg.Log.Warn().Str("row", i.row.ID).Str("code", trust.LedgerCode(err)).Msg("Install: settling an install that didn't commit was refused")
 	}
-	i.l.busy.Delete(i.row.ID)
+	i.st.busy.Delete(i.row.ID)
 	i.release()
 	return true
 }

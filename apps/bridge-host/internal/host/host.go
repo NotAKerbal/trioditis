@@ -112,6 +112,7 @@ type Host struct {
 	fenceDone     chan struct{}
 	stopReconcile context.CancelFunc
 	reconcileDone chan struct{}
+	stopping      atomic.Bool
 }
 
 // Stalls is a network connector's stall switches at named points (the fixture's test seam): the
@@ -428,8 +429,15 @@ func (h *Host) Addr() string {
 	return h.listener.Addr().String()
 }
 
-// Stop shuts everything down.
+// Stop shuts everything down. A second call, even while the first is still stopping, does
+// nothing.
 func (h *Host) Stop() {
+	if h.stopping.CompareAndSwap(false, true) {
+		h.stop()
+	}
+}
+
+func (h *Host) stop() {
 	if h.httpServer != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = h.httpServer.Shutdown(ctx)
