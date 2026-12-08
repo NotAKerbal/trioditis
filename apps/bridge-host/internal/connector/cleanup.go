@@ -7,8 +7,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/rs/zerolog"
-
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ledger"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/protocol"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trust"
@@ -104,7 +102,9 @@ func (c *Connector) handleLoginCleanup(ctx context.Context, cmd *protocol.Comman
 		return ledgerRefusal(ctx, err)
 	}
 	permit := permitFor(cmd)
-	log := zerolog.Ctx(ctx).With().Str("command_id", cmd.CommandID).Logger()
+	// The connector's own logger: the worker's context carries none, and a refusal at the last
+	// check must be in the host's log like one at admission.
+	log := c.Log.With().Str("signed_command_id", cmd.CommandID).Str("kind", "loginCleanup").Logger()
 	ledger.Process().Go(func() {
 		defer cleanupsRun.Add(1)
 		bg := log.WithContext(c.Bridge.BackgroundCtx)
@@ -157,7 +157,7 @@ func (c *Connector) handleManualDone(ctx context.Context, cmd *protocol.Command,
 	if err != nil {
 		return ledgerRefusal(ctx, err)
 	}
-	zerolog.Ctx(ctx).Info().Str("row", row.ID).Str("state", row.State).Msg("Manual-done recorded")
+	c.Log.Info().Str("signed_command_id", cmd.CommandID).Str("row", row.ID).Str("state", row.State).Msg("Manual-done recorded")
 	if row.State != trust.LedgerManualDone {
 		return conflict(protocol.ErrInvalidCommand, "the row wasn't settled")
 	}
