@@ -199,7 +199,12 @@ type queued struct {
 
 // run keeps the login connected until ctx ends: each dial (and every redial) through the gate.
 func (w *wire) run(ctx context.Context) {
-	go w.background(ctx)
+	bg := make(chan struct{})
+	go func() {
+		defer close(bg)
+		w.background(ctx)
+	}()
+	defer func() { <-bg }()
 	for ctx.Err() == nil {
 		conn, err := w.dial(ctx)
 		if err != nil {

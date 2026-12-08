@@ -437,6 +437,7 @@ type Client struct {
 
 	mu   sync.Mutex
 	stop context.CancelFunc
+	done chan struct{}
 }
 
 var (
@@ -476,16 +477,28 @@ func (c *Client) Connect(ctx context.Context) {
 		return
 	}
 	runCtx, stop := context.WithCancel(c.n.Bridge.BackgroundCtx)
-	c.stop = stop
-	go c.wire.run(runCtx)
+	done := make(chan struct{})
+	c.stop, c.done = stop, done
+	go func() {
+		defer close(done)
+		c.wire.run(runCtx)
+	}()
 }
 
+// Disconnect stops the login's connection and waits (at most 5 s) for its loop to end, so nothing
+// of it outlives the client.
 func (c *Client) Disconnect() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.stop != nil {
-		c.stop()
-		c.stop = nil
+	stop, done := c.stop, c.done
+	c.stop, c.done = nil, nil
+	c.mu.Unlock()
+	if stop == nil {
+		return
+	}
+	stop()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
 	}
 }
 

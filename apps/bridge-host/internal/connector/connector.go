@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -64,7 +65,8 @@ type Options struct {
 	// bridge JWKS, the issuer, `rep`, the bridge epoch), read fresh by the verifier for every
 	// signed command (phase 3 slice 3b).
 	TrustFiles string
-	// Clock, if set, is the verifier's clock (tests).
+	// Clock, if set, is the verifier's clock (tests), set before the host starts; SetClock
+	// replaces it while the host runs.
 	Clock func() time.Time
 	// Hold, if set and true, keeps the worker from starting stored commands: the fixture
 	// network's test seam (a command admitted, then held while a test changes what the last
@@ -130,6 +132,8 @@ type Connector struct {
 	// saves it, and never older after.
 	pictures sync.Map
 	wake     chan struct{}
+	// clockOverride is SetClock's clock (verify.go).
+	clockOverride atomic.Pointer[func() time.Time]
 	// ephemeral holds read marks' and typing's permits while bridgev2 handles them (effect.go).
 	ephemeral ephemeralPermits
 	// repairs holds the contacts whose picture is to be fetched again (RunAvatarRepairs).

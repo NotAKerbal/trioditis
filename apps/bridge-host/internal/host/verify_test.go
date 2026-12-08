@@ -79,7 +79,9 @@ func (h *harness) refused(t *testing.T, name string, cmd protocol.Command, statu
 	time.Sleep(50 * time.Millisecond)
 	after := h.net.Calls()
 	for kind, n := range after {
-		if n != before[kind] && kind != "fetchMessages" {
+		// The fixture's own background work (its presence, refused for want of a permit, and its
+		// account socket's redials) isn't a command's.
+		if n != before[kind] && kind != "fetchMessages" && kind != "presenceRefused" && kind != "dialRefused" {
 			t.Fatalf("%s: the connector got a %s call", name, kind)
 		}
 	}
@@ -273,9 +275,9 @@ func TestSignedCommandVerifier(t *testing.T) {
 	})
 	cut := inChat(trust, alice, command.KindRead, bob)
 	cut.UpTo, cut.Grant = bob.target, nearJti
-	h.host.Connector.Clock = func() time.Time { return time.Now().Add(3 * time.Second) }
+	h.host.Connector.SetClock(func() time.Time { return time.Now().Add(3 * time.Second) })
 	h.refused(t, "an ambient command past the grant's 120 s", trust.signed(t, alice, cut, signedOpts{ambient: near}), http.StatusForbidden)
-	h.host.Connector.Clock = nil
+	h.host.Connector.SetClock(nil)
 	h.mustCommand(trust.signed(t, alice, cut, signedOpts{ambient: near}))
 	waitCalls(t, h, "readReceipt", 1)
 
@@ -293,23 +295,23 @@ func TestSignedCommandVerifier(t *testing.T) {
 		keys = keys[1:]
 		return c
 	}
-	h.host.Connector.Clock = func() time.Time { return at }
+	h.host.Connector.SetClock(func() time.Time { return at })
 	h.refused(t, "an ordinary grant at its exp", trust.signed(t, alice, reactWith(), signedOpts{grantMod: expiring}), http.StatusForbidden)
 	reactions := h.net.Calls()["reaction"]
-	h.host.Connector.Clock = func() time.Time { return justBefore }
+	h.host.Connector.SetClock(func() time.Time { return justBefore })
 	h.mustCommand(trust.signed(t, alice, reactWith(), signedOpts{grantMod: expiring}))
 	waitCalls(t, h, "reaction", reactions+1)
 	ambientExpiring := func(h, c map[string]any) { c["iat"], c["exp"] = exp-100, exp }
 	edge, edgeJti := trust.ambientGrant(alice, ambientExpiring)
 	atExp := inChat(trust, alice, command.KindRead, bob)
 	atExp.UpTo, atExp.Grant = bob.target, edgeJti
-	h.host.Connector.Clock = func() time.Time { return at }
+	h.host.Connector.SetClock(func() time.Time { return at })
 	h.refused(t, "an ambient grant at its exp", trust.signed(t, alice, atExp, signedOpts{ambient: edge}), http.StatusForbidden)
 	reads := h.net.Calls()["readReceipt"]
 	edge2, edge2Jti := trust.ambientGrant(alice, ambientExpiring)
 	read2 := inChat(trust, alice, command.KindRead, bob)
 	read2.UpTo, read2.Grant = bob.target, edge2Jti
-	h.host.Connector.Clock = func() time.Time { return justBefore }
+	h.host.Connector.SetClock(func() time.Time { return justBefore })
 	h.mustCommand(trust.signed(t, alice, read2, signedOpts{ambient: edge2}))
 	waitCalls(t, h, "readReceipt", reads+1)
 	// Admitted a nanosecond before exp, reaching the last check at exp: never run.
@@ -326,12 +328,12 @@ func TestSignedCommandVerifier(t *testing.T) {
 	} {
 		cmd := signed()
 		var calls atomic.Int64
-		h.host.Connector.Clock = func() time.Time {
+		h.host.Connector.SetClock(func() time.Time {
 			if calls.Add(1) == 1 {
 				return justBefore
 			}
 			return at
-		}
+		})
 		counts := h.net.Calls()
 		h.mustCommand(cmd)
 		time.Sleep(300 * time.Millisecond)
@@ -344,7 +346,7 @@ func TestSignedCommandVerifier(t *testing.T) {
 			}
 		}
 	}
-	h.host.Connector.Clock = nil
+	h.host.Connector.SetClock(nil)
 
 	// A chat deleted and made again: the old incarnation is retired.
 	if err := h.net.DeleteChat(aliceLogin, "dm-bob"); err != nil {
@@ -375,9 +377,13 @@ func TestSignedCommandVerifier(t *testing.T) {
 	h.refused(t, "an ambient command's replay after a restart", replay, http.StatusConflict)
 
 	// The trust service and the files disagreeing on rep: refused (closed).
+	trust.lock.Lock()
 	trust.servedRep = 2
+	trust.lock.Unlock()
 	h.refused(t, "the trust service ahead of the files", trust.signed(t, alice, reactAgain(), signedOpts{}), http.StatusServiceUnavailable)
+	trust.lock.Lock()
 	trust.servedRep = 1
+	trust.lock.Unlock()
 
 	// A command admitted, then the binding's pin epoch moves before it runs: refused at its last
 	// check, never reaching the connector.
@@ -386,7 +392,9 @@ func TestSignedCommandVerifier(t *testing.T) {
 	moved.Target, moved.Key = bob2.target, "⏳"
 	h.mustCommand(trust.signed(t, alice, moved, signedOpts{}))
 	before = h.net.Calls()["reaction"]
+	trust.lock.Lock()
 	alice.pin = 2
+	trust.lock.Unlock()
 	hold.Store(false)
 	time.Sleep(6 * time.Second)
 	if h.net.Calls()["reaction"] != before {

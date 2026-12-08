@@ -72,6 +72,9 @@ func refusal(ctx context.Context, status int, code, reason string) error {
 }
 
 func (c *Connector) now() time.Time {
+	if f := c.clockOverride.Load(); f != nil {
+		return (*f)()
+	}
 	if c.Clock != nil {
 		return c.Clock()
 	}
@@ -379,4 +382,14 @@ func (c *Connector) lastCheck(ctx context.Context, cmd *protocol.Command) error 
 // 60.9 s. No skew is allowed after it.
 func grantExpired(now time.Time, exp int64) bool {
 	return !now.Before(time.Unix(exp, 0))
+}
+
+// SetClock replaces the verifier's clock while the host runs (tests; nil goes back to Clock, or
+// the time): safe against the gate's and the workers' reads, unlike setting Clock then.
+func (c *Connector) SetClock(f func() time.Time) {
+	if f == nil {
+		c.clockOverride.Store(nil)
+		return
+	}
+	c.clockOverride.Store(&f)
 }

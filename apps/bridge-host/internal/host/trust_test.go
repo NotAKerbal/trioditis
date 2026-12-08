@@ -63,6 +63,8 @@ type fakeTrust struct {
 	svc    *trust.Service
 	// slowLedger makes every ledger write hang past the client's timeout.
 	slowLedger atomic.Bool
+	// loseAnswer names a ledger route whose writes land and whose answers are withheld.
+	loseAnswer atomic.Pointer[string]
 }
 
 func newFakeTrust(t *testing.T) *fakeTrust {
@@ -95,6 +97,16 @@ func newFakeTrust(t *testing.T) *fakeTrust {
 	f.svc.LedgerRoutes(ledgerMux)
 	mux.HandleFunc("/v1/ledger/", func(w http.ResponseWriter, r *http.Request) {
 		if f.down.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if lost := f.loseAnswer.Load(); lost != nil && r.URL.Path == "/v1/ledger/"+*lost {
+			// The write lands, and its answer never comes (the client gives up).
+			ledgerMux.ServeHTTP(httptest.NewRecorder(), r)
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}

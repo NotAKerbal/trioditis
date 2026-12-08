@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -1017,35 +1018,51 @@ func TestADisconnectRacingAnotherPersonsReplacement(t *testing.T) {
 
 // An install's lease ends once its steps 1 and 2 are over, before step 3 or an abort settles on
 // the trust service: a fence while that settling retries against a trust service that doesn't
-// answer lands and acknowledges, never stuck (recheck #2 repair, P2).
+// answer lands and acknowledges, never stuck; and once the service answers again the settling
+// finishes (recheck #2 repair, P2). Step 1's request that lands and whose answer is lost, cut off
+// by the fence, leaves a row installing that the reconciler settles as an install that never
+// committed: no host account, no pointer, never installed.
 func TestAFenceDuringAnInstallsSettlingIsNeverStuck(t *testing.T) {
 	for _, settling := range []string{"finish", "abort", "step 1"} {
 		t.Run(settling, func(t *testing.T) {
-			shortLedger(t, time.Hour)
+			// The settling's slow retries (and the reconciler) every 500 ms, so each case ends
+			// with its work done, well inside the test.
+			shortLedger(t, 500*time.Millisecond)
 			g := startGated(t)
 			g.t = t
+			ctx := context.Background()
+			loginID := "settling-" + strings.ReplaceAll(settling, " ", "")
 			stalls := g.net.Stalls()
 			point := "ledger-before-finish"
 			var mod func(h, c map[string]any)
-			if settling == "step 1" {
-				// Step 1's own request hangs: the fence's revocation cuts it off.
+			switch settling {
+			case "step 1":
 				point = "ledger-before-begin"
-			}
-			if settling == "abort" {
+			case "abort":
 				// Step 2 held past the grant's deadline rolls back, and the install aborts.
 				point = "ledger-after-host-row"
 				mod = func(_, c map[string]any) { c["exp"] = c["iat"].(int64) + 3 }
 			}
 			stalls.Hold(point)
 			session, step := g.beginLogin(testconnector.FlowUsername)
-			g.submit(session, step, map[string]string{"username": "settling-" + settling}, mod)
+			g.submit(session, step, map[string]string{"username": loginID}, mod)
 			waitUntil(t, "the install held", 10*time.Second, func() bool { return stalls.Reached(point) > 0 })
 			if settling == "abort" {
 				time.Sleep(3500 * time.Millisecond)
 			}
-			g.trust.slowLedger.Store(true)
+			if settling == "step 1" {
+				route := "install-begin"
+				g.trust.loseAnswer.Store(&route)
+			} else {
+				g.trust.slowLedger.Store(true)
+			}
 			stalls.Release(point)
-			time.Sleep(500 * time.Millisecond) // the settling is retrying
+			if settling == "step 1" {
+				// Step 1 landed; its answer is withheld.
+				waitUntil(t, "step 1 landed", 10*time.Second, func() bool { return g.row(session).State == trust.LedgerInstalling })
+			} else {
+				time.Sleep(500 * time.Millisecond) // the settling is retrying
+			}
 			g.trust.fenced.Store(true)
 			waitUntil(t, "the fence", 5*time.Second, func() bool { s, _ := effect.Process().Fence.State(effect.HostScope); return s == effect.Fenced })
 			time.Sleep(effect.AckLimit + time.Second)
@@ -1053,13 +1070,41 @@ func TestAFenceDuringAnInstallsSettlingIsNeverStuck(t *testing.T) {
 				t.Fatal("a fence during an install's settling left the scope stuck")
 			}
 			g.trust.slowLedger.Store(false)
+			g.trust.loseAnswer.Store(nil)
 			g.trust.fenced.Store(false)
-			if settling == "step 1" {
-				waitUntil(t, "the login settled", 10*time.Second, func() bool {
+			switch settling {
+			case "finish":
+				waitUntil(t, "step 3 landed", 30*time.Second, func() bool { return g.row(session).State == trust.LedgerInstalled })
+				g.loginEnded(session, protocol.StepComplete)
+			default:
+				waitUntil(t, "the install settled as one that never committed", 30*time.Second, func() bool {
 					st := g.row(session).State
 					return st == trust.LedgerUnknown || st == trust.LedgerFailed
 				})
+				g.loginEnded(session, protocol.StepError)
+				if g.hasAccount(loginID) {
+					t.Fatal("an install that never committed left a host account")
+				}
+				if ptr, _, _ := g.trust.ledger.AccountPointer(ctx, ledgerNet, loginID); ptr.Row != "" {
+					t.Fatalf("the pointer: %+v", ptr)
+				}
+				rows, _ := g.trust.ledger.LedgerRowsFor(ctx, ledgerNet, loginID)
+				for _, r := range rows {
+					if r.State == trust.LedgerInstalled || r.State == trust.LedgerInstalling {
+						t.Fatalf("a row of the account %s: %+v", r.State, r)
+					}
+				}
 			}
+			// The settling's background retries are done before the host stops and the subtest's
+			// cleanup restores the timings and closes the trust store.
+			done := make(chan struct{})
+			go func() { ledger.Process().Wait(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the ledger's background work didn't finish")
+			}
+			g.host.Stop()
 		})
 	}
 }

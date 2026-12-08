@@ -227,7 +227,7 @@ func buildHost(t *testing.T, dir string, gw *fakeGateway, opts ...hostOption) *h
 		AdjustBridgeConfig: func(cfg *bridgeconfig.BridgeConfig) {
 			cfg.Backfill.Queue.Enabled = false
 		},
-		Log: zerolog.New(zerolog.NewTestWriter(t)).Level(testLogLevel),
+		Log: zerolog.New(quietAfter(t)).Level(testLogLevel),
 	}
 	for _, opt := range opts {
 		opt(&cfg)
@@ -1422,4 +1422,32 @@ func chatRoom(t *testing.T, h *harness, portalID string) string {
 		t.Fatalf("room of %s: %q %v", portalID, room, err)
 	}
 	return room
+}
+
+// quietAfter is a test's log writer that drops what a host logs once the test's cleanup has run:
+// a host the test abandoned (a crash's stand-in) may log from a goroutine it left held, and
+// testing panics on a log after its test has completed.
+func quietAfter(t *testing.T) io.Writer {
+	w := &quietWriter{w: zerolog.NewTestWriter(t)}
+	t.Cleanup(func() {
+		w.mu.Lock()
+		w.done = true
+		w.mu.Unlock()
+	})
+	return w
+}
+
+type quietWriter struct {
+	mu   sync.Mutex
+	done bool
+	w    io.Writer
+}
+
+func (q *quietWriter) Write(p []byte) (int, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.done {
+		return len(p), nil
+	}
+	return q.w.Write(p)
 }
