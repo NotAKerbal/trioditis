@@ -44,6 +44,7 @@ func permitFor(cmd *protocol.Command) *effect.Permit {
 	if cmd.Type == protocol.CommandSend || cmd.Type == protocol.CommandEdit {
 		p.SendID = cmd.ClientMessageID
 	}
+	p.LedgerRow = cmd.LedgerRow
 	if a := cmd.Admitted; a != nil {
 		p.Kind, p.Iss, p.Sub = a.Kind, a.Iss, a.Sub
 		p.Rep, p.BridgeEpoch, p.PinEpoch, p.KV, p.GrantExp = a.Rep, a.BridgeEpoch, a.PinEpoch, a.KV, a.GrantExp
@@ -203,6 +204,8 @@ func (c *Connector) GateConfig() effect.Config {
 				return c.Store.LedgerRow(ctx, c.Network, loginID, store.LedgerKindAccount)
 			}
 			cfg.Logins = ledger.Process()
+			// A cleanup's effects pass only under its own crossing record, read fresh (3c-2b).
+			cfg.Cleanups = ledger.GateCleanups(c.Trust)
 		}
 		cfg.Authority = a
 	}

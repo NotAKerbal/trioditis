@@ -230,3 +230,58 @@ func (c *Client) LedgerRowsFor(ctx context.Context, network, loginID string, sta
 	}
 	return answer.Rows, nil
 }
+
+// ErrNoRow is a ledger row the trust service doesn't have on the network named (3c-2b).
+var ErrNoRow = errors.New("trustclient: no such ledger row on this network")
+
+// LedgerRow reads one row on a network, uncached, with the trust generation now (3c-2b: a ledger
+// command's targeting rule, at admission and at the last check).
+// It also says whether a row holding one of its keys is installing or installed (reserved).
+func (c *Client) LedgerRow(ctx context.Context, network, id string) (*trustproto.LedgerRow, int64, bool, error) {
+	var answer trustproto.LedgerRowAnswer
+	status, err := c.getJSON(ctx, "/v1/ledger/row?"+url.Values{"network": {network}, "id": {id}}.Encode(), &answer)
+	switch {
+	case err != nil:
+		return nil, 0, false, err
+	case status == http.StatusNotFound || status == http.StatusBadRequest:
+		return nil, 0, false, ErrNoRow
+	case status != http.StatusOK || answer.Row == nil:
+		return nil, 0, false, fmt.Errorf("%w: status %d", ErrUnavailable, status)
+	}
+	return answer.Row, answer.Generation, answer.Reserved, nil
+}
+
+// Orders lists a network's operator cleanup orders no host has taken (3c-2b).
+func (c *Client) Orders(ctx context.Context, network string) ([]trustproto.Order, error) {
+	var answer trustproto.OrdersAnswer
+	status, err := c.getJSON(ctx, "/v1/ledger/orders?"+url.Values{"network": {network}}.Encode(), &answer)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("%w: status %d", ErrUnavailable, status)
+	}
+	return answer.Orders, nil
+}
+
+// getJSON reads a host-listener route into out, on a 200; any other status is returned as it is
+// (its body unread), and a request that fails is ErrUnavailable.
+func (c *Client) getJSON(ctx context.Context, path string, out any) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+path, nil)
+	if err != nil {
+		return 0, err
+	}
+	res, err := c.HTTP.Do(r)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %T", ErrUnavailable, err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusOK {
+		if err = json.NewDecoder(http.MaxBytesReader(nil, res.Body, 1<<20)).Decode(out); err != nil {
+			return 0, ErrUnavailable
+		}
+	}
+	return res.StatusCode, nil
+}

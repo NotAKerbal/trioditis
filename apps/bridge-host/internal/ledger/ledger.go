@@ -35,6 +35,10 @@ type Trust interface {
 	Ledger(ctx context.Context, route string, req trust.LedgerRequest) (*trust.LedgerRow, error)
 	LedgerRows(ctx context.Context, network string, states ...string) ([]*trust.LedgerRow, error)
 	LedgerRowsFor(ctx context.Context, network, loginID string, states ...string) ([]*trust.LedgerRow, error)
+	// LedgerRow and Orders are 3c-2b's: a row read uncached (the targeting rule), and the
+	// operator's cleanup orders for the network.
+	LedgerRow(ctx context.Context, network, id string) (*trust.LedgerRow, int64, bool, error)
+	Orders(ctx context.Context, network string) ([]trust.Order, error)
 }
 
 // Config is a host's ledger.
@@ -46,6 +50,8 @@ type Config struct {
 	Trust     Trust
 	Store     *store.Store
 	BridgeKey seal.PublicKey
+	// BridgeKeyPair opens a row's kept material for its cleanup (3c-2b).
+	BridgeKeyPair *seal.KeyPair
 	// Stall holds an install at a named point (the fixture's test seam; nil elsewhere).
 	Stall func(ctx context.Context, point string)
 	Log   zerolog.Logger
@@ -86,6 +92,8 @@ type state struct {
 	inflight sync.Map // *install token → login ID
 	// stale counts disconnects that found their account replaced (ErrStaleDisconnect).
 	stale atomic.Int64
+	// orders is the operator cleanup orders this host has run or refused (3c-2b): each once.
+	orders sync.Map // order ID → struct{}
 }
 
 // StaleDisconnects is how many disconnects of this host found their account replaced for another
@@ -125,8 +133,19 @@ func (l *Ledger) Configure(cfg Config) *Config {
 // ledger): a host's background work stops once it isn't.
 func (l *Ledger) Current(cfg *Config) bool { return l.cfg.Load() == cfg }
 
-// Wait waits for the background retries of this process's installs (a host's stop, in tests).
+// Wait waits for the background retries of this process's installs, and its cleanups (a host's
+// stop, in tests).
 func (l *Ledger) Wait() { l.wg.Wait() }
+
+// Go runs fn in the background as the ledger's own work, which Wait waits for (a cleanup a
+// command started, 3c-2b).
+func (l *Ledger) Go(fn func()) {
+	l.wg.Add(1)
+	go func() {
+		defer l.wg.Done()
+		fn()
+	}()
+}
 
 func (l *Ledger) config() *Config {
 	if c := l.cfg.Load(); c != nil {
@@ -212,6 +231,8 @@ func (l *Ledger) Effect(ctx context.Context, p *effect.Permit, site effect.Site,
 	req := trust.LedgerRequest{UserID: p.UserID, Network: cfg.Network, Session: p.LoginSession, CommandID: p.CommandID,
 		Deadline: deadlineOf(p)}
 	if change != nil {
+		// A registration after install is its own row beside the account's (3c-2b).
+		req.Kind = change.Row
 		req.Cross = &trust.EntrySpec{Kind: change.Kind, Step: site.Name(), Policy: change.Policy, Identity: identity}
 		// One ID per effect: a retry after a lost answer adds its entry once.
 		req.Effect = randomEffectID()
@@ -222,7 +243,9 @@ func (l *Ledger) Effect(ctx context.Context, p *effect.Permit, site effect.Site,
 			Msg("A login effect's ledger record was refused")
 		return err
 	}
-	l.state().rows.Store(p.LoginSession, row)
+	if req.Kind == "" {
+		l.state().rows.Store(p.LoginSession, row)
+	}
 	return nil
 }
 

@@ -72,7 +72,15 @@ func (l *Ledger) Reconcile(ctx context.Context, br *bridgev2.Bridge, live func(s
 		if _, busy := st.busy.Load("session:" + r.LoginSession); busy {
 			continue
 		}
-		_, err := l.write(ctx, "login-settle", trust.LedgerRequest{Network: cfg.Network, Session: r.LoginSession})
+		if _, busy := st.busy.Load(r.ID); busy {
+			continue // a registration after install of this process, between its steps
+		}
+		// Settled by its own kind: a device registration's row beside its account's (3c-2b).
+		kind := ""
+		if r.Kind == trust.RowKindDevice {
+			kind = r.Kind
+		}
+		_, err := l.write(ctx, "login-settle", trust.LedgerRequest{Network: cfg.Network, Session: r.LoginSession, Kind: kind})
 		if err == nil {
 			out.Settled++
 		}
@@ -159,8 +167,15 @@ func (l *Ledger) reconcileAccount(ctx context.Context, br *bridgev2.Bridge, logi
 		return err
 	}
 	var failed error
+	// The account's devices registered after install (3c-2b), alike, under the same lock.
+	if err := l.reconcileDevices(ctx, loginID, rows, dbLogin != nil, out); err != nil {
+		failed = errors.Join(failed, err)
+	}
 	kept := false // the host row names a row installed and the account exists
 	for _, r := range rows {
+		if r.Kind == trust.RowKindDevice {
+			continue
+		}
 		if _, busy := st.busy.Load(r.ID); busy {
 			// Between an install's steps in this process (it holds no lock now only while it
 			// retries step 3 in the background, and then it holds this one): its own steps finish it.

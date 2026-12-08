@@ -300,7 +300,7 @@ func TestTheCommandKindsAreTheEncodingsOwn(t *testing.T) {
 	// tests against command.Kind*); every one listed is a real kind.
 	known := map[string]bool{"send": true, "edit": true, "react": true, "unreact": true, "redact": true, "read": true,
 		"typing": true, "backfill": true, "contacts": true, "chatStart": true, "connect": true, "loginInput": true,
-		"loginRenew": true, "loginCancel": true, "disconnect": true}
+		"loginRenew": true, "loginCancel": true, "disconnect": true, "loginCleanup": true}
 	for name, e := range registry {
 		for _, k := range e.Kinds {
 			if !known[k] {

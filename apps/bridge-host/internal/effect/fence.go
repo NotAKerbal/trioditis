@@ -99,6 +99,9 @@ type Lease struct {
 	// parent is set on a joined handle: a gate reached under a live lease runs every check but
 	// takes no second lease.
 	parent *Lease
+	// permit is what the lease was taken under (nil for a read's): a cleanup joins only its own
+	// lease (3c-2b).
+	permit *Permit
 
 	mu      sync.Mutex
 	ended   bool

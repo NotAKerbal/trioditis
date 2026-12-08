@@ -42,7 +42,9 @@ const (
 	ClassLogin
 	// ClassInstall is the account's install (bridgev2's NewLogin), under the login's permit.
 	ClassInstall
-	// ClassCleanup is a granted cleanup's removal (the ledger's, a later sub-slice).
+	// ClassCleanup is a granted cleanup's removal or check (3c-2b): under a loginCleanup permit
+	// whose ledger row is crossed into cleanup by that very command, on its own lease (never one
+	// it would join from another command: a login's, revoked or not), ending at its deadline.
 	ClassCleanup
 	// ClassRedelivery is a message that already crossed, sent again at a recipient's request
 	// (a retry receipt): it passes only for a send whose crossing record exists.
@@ -121,6 +123,9 @@ type Permit struct {
 	Rep, BridgeEpoch, PinEpoch int64
 	KV                         int64
 	GrantExp                   int64
+	// LedgerRow is the ledger row a cleanup acts on (3c-2b): the gate passes its effects only
+	// while that row is crossed into cleanup by this permit's command.
+	LedgerRow string
 }
 
 // Account is an account's own session, for a read that runs under no command (receiving,
@@ -211,8 +216,11 @@ const (
 	CodeCrossing         = "crossing"
 	CodeNotCrossed       = "not_crossed"
 	// CodeLedger is a login whose ledger row refused the effect (it settled, or the ledger
-	// didn't answer), or an account whose two stores don't agree (3c-2).
+	// didn't answer), or an account whose two stores don't agree (3c-2); or a cleanup whose row
+	// isn't crossed into cleanup by its command (3c-2b).
 	CodeLedger = "ledger"
+	// CodeLease is a cleanup reached under a lease that isn't its own (3c-2b).
+	CodeLease = "lease"
 )
 
 // identityKey carries a state-changing login step's identity: the fingerprint digest of the

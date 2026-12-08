@@ -462,6 +462,10 @@ type Command struct {
 	// Admitted is what a signed command was admitted under, kept with it in the queue (never
 	// relayed: the host sets it), so the last check before it runs compares the same things.
 	Admitted *Admission `json:"admitted,omitempty"`
+	// LedgerRow and LedgerRevision are a ledger command's row (3c-2b), set by the host from the
+	// verified command only.
+	LedgerRow      string `json:"ledgerRow,omitempty"`
+	LedgerRevision int64  `json:"ledgerRevision,omitempty"`
 }
 
 // Admission is the person, epochs and grant a signed command was admitted under.
@@ -498,6 +502,10 @@ const (
 	// CommandSigned is core mode's only command type: a device's signed command and its Core
 	// grant, relayed as one opaque payload (Command.Signed).
 	CommandSigned = "signed"
+	// The ledger commands (3c-2b), only ever signed: a cleanup of a provider-state ledger row, and
+	// the person's manual-done. The host fills their row from the verified command.
+	CommandLoginCleanup = "loginCleanup"
+	CommandManualDone   = "manualDone"
 )
 
 // LoginSubmitPlaintext is what a sealed loginSubmit envelope holds.

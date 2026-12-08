@@ -433,6 +433,21 @@ func statesIn(first int, states []string) (string, []any) {
 	return marks, args
 }
 
+// Reserved says a row holding one of r's keys is installing or installed: a cleanup of r is
+// refused while it is (the targeting rule's read; the crossing reads it again in its write).
+func (s *Store) Reserved(ctx context.Context, r *LedgerRow) (bool, error) {
+	holders, err := s.holders(ctx, r.Network, r.ID, r.Keys())
+	if err != nil {
+		return false, err
+	}
+	for _, h := range holders {
+		if h.State == LedgerInstalling || h.State == LedgerInstalled {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Generation is the trust generation now (the store's marker), 0 for a blank store.
 func (s *Store) Generation(ctx context.Context) (int64, error) { return s.generation(ctx) }
 

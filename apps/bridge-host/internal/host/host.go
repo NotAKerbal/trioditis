@@ -125,8 +125,9 @@ type Stalls interface {
 // configureLedger sets the process's ledger for this host: enabled where the gate decides (core
 // mode on a gated network).
 func (h *Host) configureLedger() {
+	keyPair := h.Config.BridgeKey
 	cfg := ledger.Config{Enabled: h.trust != nil && h.Config.Gated, Network: h.Config.Network, Store: h.Store,
-		BridgeKey: h.Config.BridgeKey.Public, Log: h.Config.Log.With().Str("component", "ledger").Logger()}
+		BridgeKey: h.Config.BridgeKey.Public, BridgeKeyPair: &keyPair, Log: h.Config.Log.With().Str("component", "ledger").Logger()}
 	if h.trust != nil {
 		cfg.Trust = h.trust
 	}
@@ -147,6 +148,8 @@ func (h *Host) reconcile(ctx context.Context) {
 	if _, err := ledger.Process().Reconcile(ctx, h.Bridge, h.Connector.LoginLive); err != nil {
 		h.Config.Log.Warn().Msg("The ledger's reconciler couldn't finish; it runs again in the background")
 	}
+	// The operator's cleanup orders (3c-2b) are taken on the same beat.
+	ledger.Process().RunOrders(ctx, h.Connector.Remover(), h.trust, h.trust)
 	runCtx, cancel := context.WithCancel(h.Bridge.BackgroundCtx)
 	h.stopReconcile, h.reconcileDone = cancel, make(chan struct{})
 	go func() {
@@ -165,6 +168,7 @@ func (h *Host) reconcile(ctx context.Context) {
 			if _, err := ledger.Process().Reconcile(runCtx, h.Bridge, h.Connector.LoginLive); err != nil && runCtx.Err() == nil {
 				h.Config.Log.Warn().Msg("A ledger reconciler run couldn't finish; it runs again")
 			}
+			ledger.Process().RunOrders(runCtx, h.Connector.Remover(), h.trust, h.trust)
 		}
 	}()
 }

@@ -207,6 +207,9 @@ type LedgerRowsAnswer struct {
 type LedgerRowAnswer struct {
 	Row        *LedgerRow `json:"row"`
 	Generation int64      `json:"generation"`
+	// Reserved says a row holding one of its keys is installing or installed (the fingerprint
+	// reservation's install side), read with it: a cleanup of it is refused.
+	Reserved bool `json:"reserved,omitempty"`
 }
 
 // Order is an operator's cleanup order as a host reads it (3c-2b).

@@ -33,6 +33,9 @@ type Entry struct {
 type Change struct {
 	Kind   string
 	Policy string
+	// Row is the ledger row kind the step's entry belongs to: "" for the login's account row,
+	// `device` for a registration after install (3c-2b), its own row and pointer.
+	Row string
 }
 
 // Writers and roles the fixture uses.
@@ -81,6 +84,14 @@ var registry = map[string]Entry{
 	"fixture/logout": {Class: ClassAct, Writers: []string{TableFixtureHTTP}, Kinds: []string{"disconnect"}},
 	"fixture/login-pin": {Class: ClassLogin, Writers: []string{TableFixtureHTTP}, Kinds: loginKinds,
 		Changes: &Change{Kind: "fixture-pin", Policy: "manual"}},
+	// A registration after install that keeps an id (3c-2b; Meta's encrypted-chat device, 3l):
+	// not idempotent, its own ledger row (kind device), under the login's permit only, so a
+	// connect (which has none) never registers again.
+	"fixture/device-register": {Class: ClassLogin, Writers: []string{TableFixtureHTTP}, Kinds: loginKinds,
+		Changes: &Change{Kind: "fixture-device", Policy: "confirmed", Row: "device"}},
+	// A granted cleanup's removal and its check (3c-2b), under a loginCleanup permit only.
+	"fixture/cleanup": {Class: ClassCleanup, Writers: []string{TableFixtureHTTP}, Kinds: []string{"loginCleanup"}},
+	"fixture/check":   {Class: ClassCleanup, Writers: []string{TableFixtureHTTP}, Kinds: []string{"loginCleanup"}},
 	// bridgev2's own (third_party/mautrix): the account's install in User.NewLogin.
 	"bridgev2/install": {Class: ClassInstall, Kinds: []string{"connect", "loginInput"}},
 	// The test module built like a fork (testdata/hooked): its own hook, tested from this
@@ -112,6 +123,9 @@ var tables = map[string][]Route{
 		{Method: http.MethodPost, Path: "/login/secret", Site: "fixture/login-secret"},
 		{Method: http.MethodPost, Path: "/login/pin", Site: "fixture/login-pin"},
 		{Method: http.MethodPost, Path: "/logout", Site: "fixture/logout"},
+		{Method: http.MethodPost, Path: "/device", Site: "fixture/device-register"},
+		{Method: http.MethodPost, Path: "/cleanup", Site: "fixture/cleanup"},
+		{Method: http.MethodPost, Path: "/check", Site: "fixture/check"},
 	},
 	TableHookedHTTP: {
 		{Method: http.MethodGet, Path: "/stream", Site: "hooked/stream"},

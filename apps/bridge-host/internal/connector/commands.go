@@ -234,6 +234,10 @@ func (c *Connector) handle(ctx context.Context, cmd *protocol.Command, check boo
 		return c.handleSyncContacts(ctx, cmd, check)
 	case protocol.CommandStartChat:
 		return c.handleStartChat(ctx, cmd, check)
+	case protocol.CommandLoginCleanup:
+		return c.handleLoginCleanup(ctx, cmd, check)
+	case protocol.CommandManualDone:
+		return c.handleManualDone(ctx, cmd, check)
 	default:
 		return badRequest("unknown command type %q", cmd.Type)
 	}

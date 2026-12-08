@@ -257,14 +257,18 @@ func (s *Service) handleLedgerRow(w http.ResponseWriter, r *http.Request) {
 		err = ErrLedgerNotFound
 	}
 	var gen int64
+	reserved := false
 	if err == nil {
 		gen, err = s.Store.Generation(r.Context())
+	}
+	if err == nil {
+		reserved, err = s.Store.Reserved(r.Context(), row)
 	}
 	if err != nil {
 		s.ledgerRefusal(w, r.URL.Path, err)
 		return
 	}
-	answer(w, http.StatusOK, trustproto.LedgerRowAnswer{Row: row, Generation: gen})
+	answer(w, http.StatusOK, trustproto.LedgerRowAnswer{Row: row, Generation: gen, Reserved: reserved})
 }
 
 // handleOrders lists a network's operator cleanup orders no host has taken.

@@ -62,6 +62,9 @@ var hostKinds = map[string]string{
 	command.KindLoginInput:  protocol.CommandLoginSubmit,
 	command.KindLoginCancel: protocol.CommandLoginCancel,
 	command.KindDisconnect:  protocol.CommandLogout,
+	// The ledger commands (3c-2b): held to the targeting rule at admission and at the last check.
+	command.KindLoginCleanup: protocol.CommandLoginCleanup,
+	command.KindManualDone:   protocol.CommandManualDone,
 }
 
 // refusal is a signed command refused, with the reason logged on the host (a code, never a
@@ -294,6 +297,10 @@ func (c *Connector) connectorCommand(ctx context.Context, cmd *command.Command, 
 		run.LoginSessionID, run.Network, run.StepID = cmd.Session, cmd.Network, cmd.Step
 	case command.KindLoginCancel:
 		run.LoginSessionID, run.Network = cmd.Session, cmd.Network
+	case command.KindLoginCleanup, command.KindManualDone:
+		// The row and revision the command names, and nothing else: the cleanup is built from the
+		// row's own stored identifiers and the host's material for it.
+		run.Network, run.LedgerRow, run.LedgerRevision = cmd.Network, cmd.Row, cmd.Revision
 	}
 	if cmd.Network != "" && cmd.Network != c.Network {
 		return nil, refusal(ctx, http.StatusConflict, protocol.ErrInvalidCommand, "network")

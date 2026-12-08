@@ -68,6 +68,13 @@ func KeepMaterial(ctx context.Context, kind string, secret []byte) error {
 	return cfg.Logins.Material(ctx, p, kind, secret)
 }
 
+// Cleanups is the ledger's word on a cleanup (3c-2b): Crossed answers nil only while the permit's
+// ledger row is crossed into cleanup by the permit's own command, for the permit's person, read
+// fresh. A cleanup never reaches the provider without that durable crossing record.
+type Cleanups interface {
+	Crossed(ctx context.Context, p *Permit) error
+}
+
 // Crossings is the host's durable record of sends that may have crossed (gap 4). Cross runs
 // before a send's first effect leaves and returns only once the record is durable; a send whose
 // record can't be written (another attempt owns it, or it was settled meanwhile) is refused.
@@ -84,6 +91,9 @@ type Config struct {
 	Crossings Crossings
 	// Logins is the ledger's record of login effects (core mode on a gated network).
 	Logins Logins
+	// Cleanups is the ledger's cleanup crossing records (core mode on a gated network); with none
+	// every cleanup is refused.
+	Cleanups Cleanups
 	// Resolve finds the permit of a context the host didn't make (bridgev2's own handler
 	// context for a Matrix event), when it carries none.
 	Resolve func(ctx context.Context) *Permit
@@ -240,7 +250,9 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 			return ctx, nil, g.refuse(site, CodeNoAccount, p)
 		}
 		account := loginID
-		if site.class == ClassLogin || site.class == ClassInstall {
+		if site.class == ClassLogin || site.class == ClassInstall || site.class == ClassCleanup {
+			// A login's and an install's act for no account yet; a cleanup's row is one no account
+			// holds installed (the targeting rule), so its account's stores aren't its to agree.
 			account = ""
 		}
 		commandID := ""
@@ -277,7 +289,18 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 	// A login's effect is the ledger's (3c-2): recorded, and for a state-changing step crossed,
 	// durably, before anything leaves; a login whose row has settled is refused.
 	logs := p != nil && p.LoginSession != "" && site.class == ClassLogin && cfg.Logins != nil
+	// A cleanup's effect passes only under its row's crossing record, made by its own command
+	// (3c-2b), read under the lease; with no ledger there is none, and nothing passes.
+	cleans := site.class == ClassCleanup
+	if cleans && (cfg.Cleanups == nil || p.LedgerRow == "") {
+		return ctx, nil, g.refuse(site, CodeLedger, p)
+	}
 	record := func(ctx context.Context) error {
+		if cleans {
+			if err := cfg.Cleanups.Crossed(ctx, p); err != nil {
+				return &Refusal{Code: CodeLedger, Site: site.name}
+			}
+		}
 		if crosses {
 			if err := cfg.Crossings.Cross(ctx, p); err != nil {
 				return &Refusal{Code: CodeCrossing, Site: site.name}
@@ -296,11 +319,16 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 		if parent.Revoked() {
 			return ctx, nil, g.refuse(site, CodeRevoked, p)
 		}
+		// A cleanup runs on its own lease: it joins only one its own permit took, never a
+		// login's or another command's (a revoked one is refused above).
+		if cleans && parent.Live() && parent.root().permit != p {
+			return ctx, nil, g.refuse(site, CodeLease, p)
+		}
 		if parent.Live() {
 			if !parent.open() {
 				return ctx, nil, g.refuse(site, CodeFenced, p)
 			}
-			if crosses || logs {
+			if crosses || logs || cleans {
 				if err := record(ctx); err != nil {
 					if parent.Revoked() {
 						return ctx, nil, g.refuse(site, CodeRevoked, p)
@@ -327,13 +355,14 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 	if !ok {
 		return ctx, nil, g.refuse(site, CodeFenced, p)
 	}
+	lease.permit = p
 	leaseCtx, cancel := context.WithCancel(ctx)
 	// A login effect's and an install's lease end at the grant's deadline (3c-2): a state-changing
 	// step whose answer never comes is cut off there, and the login settles unknown; an install
 	// whose lease has ended writes nothing more. Only the lease's
 	// context has it, never the caller's, so a check made after the deadline is still refused for
 	// it (expired), not for a trust read that couldn't start.
-	if (site.class == ClassLogin || site.class == ClassInstall) && p != nil && p.GrantExp > 0 && cfg.Authority != nil {
+	if (site.class == ClassLogin || site.class == ClassInstall || site.class == ClassCleanup) && p != nil && p.GrantExp > 0 && cfg.Authority != nil {
 		withDeadline, stop := context.WithDeadline(leaseCtx, time.Unix(p.GrantExp, 0))
 		revoke := cancel
 		leaseCtx, cancel = withDeadline, func() { stop(); revoke() }
@@ -343,7 +372,7 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 	lease.mu.Unlock()
 	leaseCtx = context.WithValue(leaseCtx, leaseKey, lease)
 
-	if crosses || logs {
+	if crosses || logs || cleans {
 		if err := record(leaseCtx); err != nil {
 			lease.End()
 			cancel()

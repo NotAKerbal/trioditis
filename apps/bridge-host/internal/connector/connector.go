@@ -88,6 +88,9 @@ type TrustCheck interface {
 	Binding(ctx context.Context, userID string) (*trustproto.HostBinding, error)
 	BindingFor(ctx context.Context, userID, network string) (*trustproto.HostBinding, error)
 	BindingQuery(ctx context.Context, userID, network, loginID string) (*trustproto.HostBinding, error)
+	// LedgerRow reads a ledger row uncached, with the trust generation and whether a row holding
+	// one of its keys is installing or installed (3c-2b: the ledger commands' targeting rule).
+	LedgerRow(ctx context.Context, network, id string) (*trustproto.LedgerRow, int64, bool, error)
 }
 
 // HistoryGate waits, for a bounded time, until the server has room for more history, and says
