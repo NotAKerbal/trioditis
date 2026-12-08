@@ -193,6 +193,9 @@ func (c *Connector) execute(ctx context.Context, cmd *protocol.Command) {
 			return
 		}
 	}
+	if c.Interrupt != nil && c.Interrupt(cmd.CommandID) {
+		return
+	}
 	if err := retry(ctx, func() error { return c.Store.SetCommandState(ctx, cmd.CommandID, store.CommandDone) }); err != nil {
 		log.Err(err).Msg("Failed to finish command")
 	}
@@ -227,10 +230,12 @@ func (c *Connector) reportUnrun(ctx context.Context, cmd *protocol.Command, code
 	case protocol.CommandSend, protocol.CommandEdit:
 		o := &owner{userID: cmd.UserID, loginID: cmd.LoginID}
 		if existing, err := c.Store.GetOutgoing(ctx, cmd.UserID, cmd.ClientMessageID); err == nil {
-			// Another attempt's row, which this command never took (3c review repair): this
-			// attempt's own outcome is told, and the row is left as it is.
+			// Another attempt's row, failed and never crossed, which this command never took
+			// (3c review repairs): this attempt's failure becomes the row's, in the transaction
+			// that tells it, so a restart before the command is finished sees its own terminal
+			// outcome and never runs it again; a later attempt may still take the send.
 			if existing.CommandID != cmd.CommandID && c.retakable(existing) {
-				return c.emitSendStatus(ctx, o, cmd.ClientMessageID, protocol.StatusFailed, "", code)
+				return c.recordTakenFailure(ctx, o, cmd, code)
 			}
 			return nil // it got as far as being recorded; its own status stands
 		} else if !errors.Is(err, store.ErrNotFound) {

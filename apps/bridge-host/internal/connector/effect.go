@@ -291,3 +291,29 @@ func (c *Connector) recordRestoredAttempt(ctx context.Context, o *owner, cmd *pr
 	}
 	return err
 }
+
+// recordTakenFailure records that an attempt failed before it took the send from an earlier
+// attempt that failed and never crossed: the row becomes this attempt's, still failed, with its
+// status event, in one transaction. A row taken meanwhile (or no longer retakable) keeps its own
+// status.
+func (c *Connector) recordTakenFailure(ctx context.Context, o *owner, cmd *protocol.Command, code string) error {
+	evt := &protocol.Event{
+		Type: protocol.EventSendStatus, UserID: o.userID, LoginID: o.loginID,
+		ClientMessageID: cmd.ClientMessageID, Status: protocol.StatusFailed, Error: code, At: time.Now().UnixMilli(),
+	}
+	err := c.Store.Txn(ctx, func(ctx context.Context) error {
+		if err := c.Store.TakeFailed(ctx, cmd.UserID, cmd.ClientMessageID, cmd.CommandID, code); err != nil {
+			return err
+		}
+		return c.Store.Append(ctx, evt)
+	})
+	if errors.Is(err, store.ErrAttempt) {
+		return nil
+	}
+	if err == nil {
+		c.Notify()
+		c.logSendStatus(&store.Outgoing{UserID: cmd.UserID, ClientMessageID: cmd.ClientMessageID, CommandID: cmd.CommandID,
+			Status: protocol.StatusFailed, Error: code})
+	}
+	return err
+}

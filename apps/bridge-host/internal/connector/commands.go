@@ -548,7 +548,8 @@ func (c *Connector) handleSend(ctx context.Context, cmd *protocol.Command, check
 	if c.sendPast(cmd.NotAfter) {
 		out.Status, out.Error = protocol.StatusFailed, protocol.ErrExpired
 		if retake {
-			return c.emitSendStatus(ctx, t.owner, out.ClientMessageID, out.Status, "", out.Error)
+			// Durably this attempt's failure, as reportUnrun records one (3c review repairs).
+			return c.recordTakenFailure(ctx, t.owner, cmd, out.Error)
 		}
 		if err = c.recordSend(ctx, t.owner, out, true); errors.Is(err, errAlreadyRecorded) {
 			return nil

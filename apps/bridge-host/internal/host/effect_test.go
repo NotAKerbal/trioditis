@@ -818,3 +818,100 @@ func retakeCutOff(t *testing.T, restoreID string) {
 		t.Fatalf("the row: %+v %v", out, err)
 	}
 }
+
+// An attempt refused at its last check, after an earlier attempt failed and never crossed,
+// records its own failure as the send's in the transaction that reports it: a restart between
+// that report and the command's completion never runs it (3c review repairs). The state such a
+// crash leaves is made here by putting the finished command back to started.
+func TestAnAttemptReportedFailedNeverRunsAfterARestart(t *testing.T) {
+	shortWire(t)
+	trust := newFakeTrust(t)
+	gw := newFakeGateway(t, "alice")
+	prov, sockets, web := newProviderServer(t)
+	var hold atomic.Bool
+	var offset atomic.Int64
+	dir := t.TempDir()
+	h := gatedHost(t, dir, gw, trust, &hold, sockets, web, &offset)
+	g := &gatedHarness{harness: h, trust: trust, prov: prov, offset: &offset, hold: &hold}
+	g.alice = trust.bind(t, "alice")
+	g.account = h.coreLogin(trust, g.alice, string(aliceLogin))
+	g.waitConnected()
+	g.chat = h.chatWith(aliceLogin, g.account, "bob", "m-bob-1")
+	commandOf := func(relayed protocol.Command) string {
+		var body struct{ Command string }
+		_ = json.Unmarshal([]byte(relayed.Signed), &body)
+		raw, _ := command.Decode64(body.Command)
+		c, _ := command.Decode(raw)
+		return c.CommandID
+	}
+
+	// A: failed, never crossed.
+	sendID := nextSendID()
+	stalls := g.net.Stalls()
+	stalls.Hold("before-check-send")
+	g.mustCommand(g.send(sendID, false))
+	waitUntil(t, "A at its stall", 10*time.Second, func() bool { return stalls.Reached("before-check-send") > 0 })
+	offset.Store(int64(61 * time.Second))
+	stalls.Release("before-check-send")
+	gw.waitFor(t, "A failed", statusFor(sendID, protocol.StatusFailed))
+	offset.Store(0)
+
+	// B: admitted, then refused at its last check (the trust service down meanwhile), its run
+	// stopped after the failure is reported and before it is finished, as a crash there would.
+	hold.Store(true)
+	b := g.send(sendID, false)
+	g.mustCommand(b)
+	bID := commandOf(b)
+	interrupted := make(chan struct{})
+	h.host.Connector.Interrupt = func(id string) bool {
+		if id == bID {
+			close(interrupted)
+			return true
+		}
+		return false
+	}
+	trust.down.Store(true)
+	hold.Store(false)
+	gw.waitFor(t, "B failed at its last check", func(e *protocol.Event) bool {
+		return e.Type == protocol.EventSendStatus && e.ClientMessageID == sendID && e.Error == protocol.ErrTrustUnavailable
+	})
+	<-interrupted
+	trust.down.Store(false)
+	out, _ := h.host.Store.GetOutgoing(context.Background(), "alice", sendID)
+	if out == nil || out.CommandID != bID || out.Status != protocol.StatusFailed || out.Crossed {
+		t.Fatalf("B's failure isn't the row's: %+v", out)
+	}
+	if started, _ := h.host.Store.StartedCommands(context.Background()); len(started) != 1 {
+		t.Fatalf("B isn't left started: %d", len(started))
+	}
+	sends := g.count("send")
+	h.host.Stop()
+
+	// The restart.
+	h2 := buildHost(t, dir, gw, withTrust(trust, &hold), func(c *Config) {
+		c.Gated = true
+		c.FencePoll = 50 * time.Millisecond
+	})
+	h2.net.Provider = &testconnector.ProviderConfig{Socket: sockets, HTTP: web}
+	h2.host.Connector.Clock = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	if err := h2.host.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer h2.host.Stop()
+	g.harness = h2
+	g.waitConnected()
+	time.Sleep(2 * time.Second)
+	if g.count("send") != sends {
+		t.Fatal("B ran after the restart, after its failure was reported")
+	}
+	if started, _ := h2.host.Store.StartedCommands(context.Background()); len(started) != 0 {
+		t.Fatalf("B still started: %d", len(started))
+	}
+	// A later attempt still takes the send, and sends once.
+	g.mustCommand(g.send(sendID, false))
+	gw.waitFor(t, "C sent", statusFor(sendID, protocol.StatusSent))
+	time.Sleep(1500 * time.Millisecond)
+	if n := g.count("send") - sends; n != 1 {
+		t.Fatalf("C sent %d times", n)
+	}
+}

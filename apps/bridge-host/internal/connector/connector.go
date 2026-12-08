@@ -70,6 +70,9 @@ type Options struct {
 	// network's test seam (a command admitted, then held while a test changes what the last
 	// check finds). Never set outside -tags fixture builds.
 	Hold func() bool
+	// Interrupt, if set and true for a command, stops its run after its outcome is reported and
+	// before it is finished, as a crash there leaves it: the host's tests only.
+	Interrupt func(commandID string) bool
 	// Gated says every submission point of this network's connector passes the effect gate
 	// (ADR 0016 of the v2 repository, phase 3 slice 3c): in core mode its sends' deadlines and
 	// outcomes are then decided at the provider boundary, by the gate and the crossing record.
