@@ -10,6 +10,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +29,8 @@ import (
 	"maunium.net/go/mautrix/bridgev2/status"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
+
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
 )
 
 // SendMode controls what happens to the next sends.
@@ -76,15 +80,34 @@ type Network struct {
 	sent     []Sent
 	history  map[networkid.PortalID][]HistoryMessage
 	pictures map[networkid.UserID][]byte
+	// sends maps each message ID this connector gave a send to its person and sendId, so a
+	// retry receipt can be checked against the send's crossing record.
+	sends map[string]sentBy
+
+	// Provider, if set, is the fake provider every class is written to (wire.go); stalls holds
+	// operations at the points a check names.
+	Provider *ProviderConfig
+	stalls   *Stalls
+	httpOnce sync.Once
+	http     *http.Client
 }
+
+type sentBy struct{ userID, sendID string }
 
 var (
 	_ bridgev2.NetworkConnector = (*Network)(nil)
 )
 
 func New() *Network {
-	return &Network{history: make(map[networkid.PortalID][]HistoryMessage), pictures: make(map[networkid.UserID][]byte)}
+	return &Network{history: make(map[networkid.PortalID][]HistoryMessage), pictures: make(map[networkid.UserID][]byte),
+		sends: make(map[string]sentBy), stalls: &Stalls{}}
 }
+
+// Stalls is the connector's stall switches (wire.go).
+func (n *Network) Stalls() *Stalls { return n.stalls }
+
+// SetStallDir keeps the stall switches in dir (the check stack's fixture folder).
+func (n *Network) SetStallDir(dir string) { n.stalls.Dir = dir }
 
 func (n *Network) SetSendMode(mode SendMode) { n.mode.Store(int32(mode)) }
 
@@ -145,7 +168,11 @@ func (n *Network) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 func (n *Network) GetConfig() (string, any, configupgrade.Upgrader) { return "", nil, nil }
 
 func (n *Network) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin) error {
-	login.Client = &Client{n: n, login: login}
+	c := &Client{n: n, login: login}
+	if n.Provider != nil {
+		c.wire = &wire{n: n, login: login, account: account(login)}
+	}
+	login.Client = c
 	return nil
 }
 
@@ -160,10 +187,31 @@ func (n *Network) CreateLogin(ctx context.Context, user *bridgev2.User, flowID s
 type login struct {
 	n    *Network
 	user *bridgev2.User
+	// conn is the login's own socket to the provider (a pairing socket's stand-in).
+	conn net.Conn
+}
+
+// session names the login to the provider: its login session, from the permit.
+func loginSession(ctx context.Context) string {
+	if p := effect.PermitFrom(ctx); p != nil && p.LoginSession != "" {
+		return p.LoginSession
+	}
+	return "login"
 }
 
 func (l *login) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
 	l.n.call("loginStart")
+	// The login's own socket: a login effect under the connect's permit, dialled through the
+	// gate like a pairing socket.
+	if l.n.Provider != nil {
+		l.n.stalls.wait(ctx, "before-login-dial")
+		conn, err := dialProvider(ctx, l.n.Provider.Socket, siteLoginDial, loginDial, loginSession(ctx), "login")
+		if err != nil {
+			l.n.call("loginDialRefused")
+			return nil, fmt.Errorf("test connector: the login's socket: %w", err)
+		}
+		l.conn = conn
+	}
 	// A fixed step ID (TxnID, which the host reports as the step's): a check driving the fixture's
 	// login with commands alone, as a hostile backend would, can answer it without reading the
 	// journal (ADR 0016 of the v2 repository, phase 3 slice 3a).
@@ -181,10 +229,24 @@ func (l *login) SubmitUserInput(ctx context.Context, input map[string]string) (*
 	if username == "" {
 		return nil, errors.New("a username is required")
 	}
+	// The step reaches the provider over HTTP (a login effect, under the input's permit), then
+	// the account is installed (bridgev2's NewLogin, its own check).
+	l.n.stalls.wait(ctx, "before-check-login-step")
+	if err := l.n.loginStep(ctx, loginSession(ctx), "username"); err != nil {
+		l.n.call("loginStepRefused")
+		return nil, err
+	}
+	l.n.stalls.wait(ctx, "before-check-install")
 	ul, err := l.user.NewLogin(ctx, &database.UserLogin{ID: networkid.UserLoginID(username), RemoteName: username}, &bridgev2.NewLoginParams{
 		LoadUserLogin: l.n.LoadUserLogin,
 	})
+	if l.conn != nil {
+		_ = l.conn.Close()
+		effect.Process().Fence.Unregister(l.conn)
+		l.conn = nil
+	}
 	if err != nil {
+		l.n.call("installRefused")
 		return nil, err
 	}
 	go ul.Client.Connect(ul.Log.WithContext(context.Background()))
@@ -194,12 +256,22 @@ func (l *login) SubmitUserInput(ctx context.Context, input map[string]string) (*
 	}, nil
 }
 
-func (l *login) Cancel() {}
+func (l *login) Cancel() {
+	if l.conn != nil {
+		_ = l.conn.Close()
+		effect.Process().Fence.Unregister(l.conn)
+	}
+}
 
 // Client is one login's connection to the test connector.
 type Client struct {
 	n     *Network
 	login *bridgev2.UserLogin
+	// wire is the login's connection to the provider, if the network has one.
+	wire *wire
+
+	mu   sync.Mutex
+	stop context.CancelFunc
 }
 
 var (
@@ -229,10 +301,29 @@ func (c *Client) ResolveIdentifier(ctx context.Context, identifier string, creat
 }
 
 func (c *Client) Connect(ctx context.Context) {
-	c.login.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
+	if c.wire == nil {
+		c.login.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stop != nil {
+		return
+	}
+	runCtx, stop := context.WithCancel(c.n.Bridge.BackgroundCtx)
+	c.stop = stop
+	go c.wire.run(runCtx)
 }
 
-func (c *Client) Disconnect()                      {}
+func (c *Client) Disconnect() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stop != nil {
+		c.stop()
+		c.stop = nil
+	}
+}
+
 func (c *Client) IsLoggedIn() bool                 { return true }
 func (c *Client) LogoutRemote(ctx context.Context) {}
 func (c *Client) self() networkid.UserID           { return networkid.UserID(c.login.ID) }
@@ -392,6 +483,11 @@ func (c *Client) sendResult(ctx context.Context) error {
 	if err := c.wait(ctx); err != nil {
 		return err
 	}
+	return c.modeResult()
+}
+
+// modeResult is what the send mode makes of a send that reached the provider.
+func (c *Client) modeResult() error {
 	switch SendMode(c.n.mode.Load()) {
 	case SendAmbiguous:
 		return errors.New("test connector: connection dropped after the request went out")
@@ -406,17 +502,33 @@ func (c *Client) sendResult(ctx context.Context) error {
 
 func (c *Client) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (*bridgev2.MatrixMessageResponse, error) {
 	c.n.call("message")
-	if err := c.sendResult(ctx); err != nil {
+	if err := c.wait(ctx); err != nil {
 		return nil, err
+	}
+	msgID := networkid.MessageID(fmt.Sprintf("sent-%d", c.n.counter.Add(1)))
+	if p := effect.Resolve(ctx); p != nil && p.SendID != "" {
+		c.n.lock.Lock()
+		c.n.sends[string(msgID)] = sentBy{userID: p.UserID, sendID: p.SendID}
+		c.n.lock.Unlock()
 	}
 	if msg.Content.URL != "" {
 		// Read the attachment through the Matrix connector, as a real network would to
-		// upload it.
-		if _, err := c.n.Bridge.Bot.DownloadMedia(ctx, msg.Content.URL, msg.Content.File); err != nil {
+		// upload it, then upload it: its own effect, with its own check.
+		data, err := c.n.Bridge.Bot.DownloadMedia(ctx, msg.Content.URL, msg.Content.File)
+		if err != nil {
 			return nil, fmt.Errorf("test connector: can't read attachment: %w", err)
 		}
+		c.n.stalls.wait(ctx, "before-check-upload")
+		if err = c.n.upload(ctx, string(c.login.ID), data); err != nil {
+			return nil, fmt.Errorf("test connector: the upload: %w", err)
+		}
 	}
-	msgID := networkid.MessageID(fmt.Sprintf("sent-%d", c.n.counter.Add(1)))
+	if _, err := c.submit(ctx, "send", siteSend, map[string]any{"t": "send", "id": string(msgID)}); err != nil {
+		return nil, err
+	}
+	if err := c.modeResult(); err != nil {
+		return nil, err
+	}
 	c.n.lock.Lock()
 	c.n.sent = append(c.n.sent, Sent{LoginID: c.login.ID, ChatID: msg.Portal.ID, ID: msgID, Body: msg.Content.Body})
 	c.n.lock.Unlock()
@@ -425,7 +537,13 @@ func (c *Client) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMe
 
 func (c *Client) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixEdit) error {
 	c.n.call("edit")
-	if err := c.sendResult(ctx); err != nil {
+	if err := c.wait(ctx); err != nil {
+		return err
+	}
+	if _, err := c.submit(ctx, "edit", siteEdit, map[string]any{"t": "edit", "id": string(msg.EditTarget.ID)}); err != nil {
+		return err
+	}
+	if err := c.modeResult(); err != nil {
 		return err
 	}
 	c.n.lock.Lock()
@@ -449,6 +567,9 @@ func (c *Client) HandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixR
 	if err := c.wait(ctx); err != nil {
 		return nil, err
 	}
+	if _, err := c.submit(ctx, "react", siteReact, map[string]any{"t": "react"}); err != nil {
+		return nil, err
+	}
 	c.n.reactions.Add(1)
 	return &database.Reaction{}, nil
 }
@@ -464,26 +585,43 @@ func (n *Network) Reactions() int64 { return n.reactions.Load() }
 
 func (c *Client) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev2.MatrixReactionRemove) error {
 	c.n.call("reactionRemove")
-	return nil
+	_, err := c.submit(ctx, "redact", siteRedact, map[string]any{"t": "redact"})
+	return err
 }
 
 func (c *Client) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.MatrixMessageRemove) error {
 	c.n.call("redaction")
-	return nil
+	_, err := c.submit(ctx, "redact", siteRedact, map[string]any{"t": "redact"})
+	return err
 }
 
 func (c *Client) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.MatrixReadReceipt) error {
 	c.n.call("readReceipt")
-	return nil
+	return c.submitQueued(ctx, "read", siteRead, map[string]any{"t": "read"})
 }
 
 func (c *Client) HandleMatrixTyping(ctx context.Context, msg *bridgev2.MatrixTyping) error {
 	c.n.call("typing")
-	return nil
+	return c.submitQueued(ctx, "typing", siteTyping, map[string]any{"t": "typing"})
+}
+
+// RequestContactSync asks the person's own devices for their contacts: an effect, under the
+// contacts command's permit (the host's contact sync calls it when the network has it).
+func (c *Client) RequestContactSync(ctx context.Context) error {
+	c.n.call("contactSync")
+	_, err := c.submit(ctx, "contacts", siteContacts, map[string]any{"t": "contacts"})
+	return err
 }
 
 func (c *Client) FetchMessages(ctx context.Context, params bridgev2.FetchMessagesParams) (*bridgev2.FetchMessagesResponse, error) {
 	c.n.call("fetchMessages")
+	// A fetch the person asked for (a backfill command) asks their devices for history: an
+	// effect, under that command's permit. bridgev2's own backfill reads what the connector has.
+	if p := effect.Resolve(ctx); p != nil && p.Kind == "backfill" {
+		if _, err := c.submit(ctx, "history", siteHistory, map[string]any{"t": "history"}); err != nil {
+			return nil, err
+		}
+	}
 	c.n.lock.Lock()
 	history := slices.Clone(c.n.history[params.Portal.ID])
 	c.n.lock.Unlock()

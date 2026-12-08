@@ -70,12 +70,18 @@ type Options struct {
 	// network's test seam (a command admitted, then held while a test changes what the last
 	// check finds). Never set outside -tags fixture builds.
 	Hold func() bool
+	// Gated says every submission point of this network's connector passes the effect gate
+	// (ADR 0016 of the v2 repository, phase 3 slice 3c): in core mode its sends' deadlines and
+	// outcomes are then decided at the provider boundary, by the gate and the crossing record.
+	// The fixture network's is; each real network's becomes so in its slice (3j–3o).
+	Gated bool
 }
 
 // TrustCheck is the trust service's binding check (trustclient.Client).
 type TrustCheck interface {
 	Check(ctx context.Context, userID string) error
 	Binding(ctx context.Context, userID string) (*trustproto.HostBinding, error)
+	BindingFor(ctx context.Context, userID, network string) (*trustproto.HostBinding, error)
 }
 
 // HistoryGate waits, for a bounded time, until the server has room for more history, and says
@@ -120,6 +126,8 @@ type Connector struct {
 	// saves it, and never older after.
 	pictures sync.Map
 	wake     chan struct{}
+	// ephemeral holds read marks' and typing's permits while bridgev2 handles them (effect.go).
+	ephemeral ephemeralPermits
 	// repairs holds the contacts whose picture is to be fetched again (RunAvatarRepairs).
 	repairs avatarRepairs
 }

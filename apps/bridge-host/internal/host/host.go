@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -23,6 +24,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/connector"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/gateway"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ids"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/keys"
@@ -68,6 +70,15 @@ type Config struct {
 	TrustFiles string
 	// HoldCommands, if set, holds stored commands while it says so (the fixture's test seam).
 	HoldCommands func() bool
+	// Gated says every submission point of the network's connector passes the effect gate
+	// (networks.Network.Gated).
+	Gated bool
+	// Hooks are the fork hooks the host checks at start (effect.Hooks() if nil); a test gives
+	// one that was left out of effect.Install.
+	Hooks []effect.Hook
+	// FencePoll is how often the host reads the trust service's fence (core mode); a second if
+	// zero.
+	FencePoll time.Duration
 	// AdjustBridgeConfig lets callers change bridgev2's settings: tests, and a network's own
 	// backfill pacing.
 	AdjustBridgeConfig func(*bridgeconfig.BridgeConfig)
@@ -96,6 +107,8 @@ type Host struct {
 	// postStart closes once bridgev2's post-start work is done; stopPostStart cuts it short.
 	postStart     chan struct{}
 	stopPostStart context.CancelFunc
+	trust         *trustclient.Client
+	fenceDone     chan struct{}
 }
 
 // BridgeConfig is bridgev2's configuration for Trioditis. See docs/PLAN.md, Bridge host.
@@ -202,12 +215,15 @@ func New(cfg Config) (*Host, error) {
 		Network: cfg.Network, Store: h.Store, Keys: h.Keys, Media: mediaStore,
 		BridgeKey: cfg.BridgeKey,
 		Notify:    notify, SendTimeout: cfg.SendTimeout, Signin: cfg.Signin,
-		History: history, Hold: cfg.HoldCommands,
+		History: history, Hold: cfg.HoldCommands, Gated: cfg.Gated,
 	})
 	if trust != nil {
 		h.Connector.Trust = trust
 		h.Connector.TrustFiles = cfg.TrustFiles
+		h.trust = trust
 	}
+	// The effect gate (3c): every fork's hook set before any network client is made.
+	effect.Install()
 	bridgeCfg := BridgeConfig()
 	if cfg.AdjustBridgeConfig != nil {
 		cfg.AdjustBridgeConfig(bridgeCfg)
@@ -222,6 +238,18 @@ func New(cfg Config) (*Host, error) {
 // Start upgrades the database, starts the network connector and logins, and begins
 // serving commands and pushing events.
 func (h *Host) Start(ctx context.Context) error {
+	// The effect gate (ADR 0016 of the v2 repository, phase 3 slice 3c): every hook installed,
+	// or nothing starts; then this host's policy, before any connector loads.
+	hooks := h.Config.Hooks
+	if hooks == nil {
+		hooks = effect.Hooks()
+	}
+	if err := effect.VerifyHooks(hooks); err != nil {
+		return fmt.Errorf("host: %w", err)
+	}
+	gate := effect.Process()
+	gate.Fence.Reset()
+	gate.Configure(h.Connector.GateConfig())
 	if err := h.Store.Upgrade(ctx); err != nil {
 		return fmt.Errorf("host: failed to upgrade Trioditis tables: %w", err)
 	}
@@ -293,6 +321,11 @@ func (h *Host) Start(ctx context.Context) error {
 	h.cancel = cancel
 	h.done = make(chan struct{})
 	h.workerDone = make(chan struct{})
+	h.fenceDone = make(chan struct{})
+	go func() {
+		defer close(h.fenceDone)
+		h.watchFence(runCtx)
+	}()
 	go func() {
 		defer close(h.workerDone)
 		h.Connector.RunWorker(runCtx)
@@ -351,6 +384,55 @@ func (h *Host) Stop() {
 		h.cancel()
 		<-h.done
 		<-h.workerDone
+		<-h.fenceDone
 	}
 	_ = h.DB.Close()
+}
+
+// watchFence follows the trust service's fence for this host's network (core mode): fenced,
+// the host scope closes (its leases drained, then revoked, within 12 s) and every effect is
+// refused; lifted, it opens again, unless an operation never acknowledged its revocation (stuck
+// until the process is replaced, 3d's `bridge-fence recover`). The gate also reads the fence
+// with every check, so a fence holds even before the watcher sees it.
+func (h *Host) watchFence(ctx context.Context) {
+	if h.trust == nil {
+		return
+	}
+	every := h.Config.FencePoll
+	if every <= 0 {
+		every = time.Second
+	}
+	gate := effect.Process()
+	log := h.Config.Log.With().Str("component", "fence").Logger()
+	var closing atomic.Bool
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		fenced, err := h.trust.Fenced(ctx, h.Config.Network)
+		if err != nil {
+			continue
+		}
+		state, stuck := gate.Fence.State(effect.HostScope)
+		switch {
+		case fenced && state == effect.Open && closing.CompareAndSwap(false, true):
+			go func() {
+				defer closing.Store(false)
+				res := gate.Fence.Start(effect.HostScope)
+				log.Info().Int("drained", res.Drained).Int("revoked", res.Revoked).Bool("stuck", res.Stuck).
+					Dur("took", res.Took).Msg("Fenced: every effect is refused until the fence lifts")
+			}()
+		case !fenced && state == effect.Fenced && !closing.Load():
+			if stuck {
+				continue
+			}
+			if err := gate.Fence.Lift(effect.HostScope); err == nil {
+				log.Info().Msg("The fence lifted")
+			}
+		}
+	}
 }

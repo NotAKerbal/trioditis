@@ -47,6 +47,10 @@ func Install() {
 // connector if one says no.
 func Verify() error { return verify(hooks) }
 
+// VerifyHooks is Verify over a given list (the host's start check, which a test gives a hook
+// left out of Install).
+func VerifyHooks(list []Hook) error { return verify(list) }
+
 func verify(list []Hook) error {
 	if !installed.Load() {
 		return fmt.Errorf("effect: the gate isn't installed")

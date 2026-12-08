@@ -20,6 +20,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ids"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/media"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/protocol"
@@ -95,6 +96,9 @@ type pendingCommand struct {
 	giveBack func()
 	// stopWait ends a wait for that share, once the chat is released: nothing is left to send.
 	stopWait context.CancelFunc
+	// permit is what the command's connector work runs under (the effect gate's resolver finds
+	// it by the event's ID).
+	permit *effect.Permit
 }
 
 // stuckLimit is how long, in send timeouts, a command may sit inside bridgev2 before a send
@@ -373,6 +377,10 @@ var errTransmitDeadline = errors.New("the send is past its deadline")
 // refused there, so it doesn't go out late. The connector can't send media it couldn't read
 // (WhatsApp ends the conversion with an error), so the send then fails as expired.
 func (c *Connector) checkTransmitDeadline(ctx context.Context) error {
+	if c.atGate() {
+		// The upload is a submission of its own, with its own check at the gate.
+		return nil
+	}
 	evt := bridgev2.GetMatrixEventFromContext(ctx)
 	if evt == nil {
 		return nil
@@ -415,8 +423,14 @@ func (c *Connector) reserveMedia(ctx context.Context, uri id.ContentURIString) e
 	wait, stop := context.WithCancel(ctx)
 	defer stop()
 	if pending.notAfter > 0 {
+		// At the gate, a budget wait only (until the grant's deadline): the upload it precedes is
+		// a later submission with its own check (3c).
+		until := time.UnixMilli(pending.notAfter)
+		if !c.atGate() {
+			until = until.Add(-TransmitMargin)
+		}
 		var stopDeadline context.CancelFunc
-		wait, stopDeadline = context.WithDeadline(wait, time.UnixMilli(pending.notAfter).Add(-TransmitMargin))
+		wait, stopDeadline = context.WithDeadline(wait, until)
 		defer stopDeadline()
 	}
 	pending.lock.Lock()
@@ -498,22 +512,34 @@ func (c *Connector) handleSend(ctx context.Context, cmd *protocol.Command, check
 		}
 	}
 	if check {
-		_, _, err = c.matrixContent(t, &plain, false, cmd.NotAfter)
-		return err
+		if _, _, err = c.matrixContent(t, &plain, false, cmd.NotAfter); err != nil || !c.atGate() {
+			return err
+		}
+		return c.sendIDFree(ctx, cmd)
 	}
 
-	// A repeated send is never sent again: the last known status is repeated instead.
+	// A repeated send is never sent again: the last known status is repeated instead. At the
+	// gate (3c, gap 4), a send that never crossed and failed may go again under its sendId, by a
+	// new command; one that crossed never does.
+	retake := false
 	if existing, err := c.Store.GetOutgoing(ctx, cmd.UserID, cmd.ClientMessageID); err == nil {
-		return c.emitSendStatus(ctx, t.owner, existing.ClientMessageID, existing.Status, existing.EventID, existing.Error)
+		if !c.atGate() || existing.Crossed || existing.Status != protocol.StatusFailed || existing.CommandID == cmd.CommandID {
+			return c.emitSendStatus(ctx, t.owner, existing.ClientMessageID, existing.Status, existing.EventID, existing.Error)
+		}
+		retake = true
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
 	eventID := ids.OutgoingEventID(cmd.UserID, cmd.ClientMessageID)
-	out := &store.Outgoing{UserID: cmd.UserID, LoginID: t.owner.loginID, ClientMessageID: cmd.ClientMessageID, EventID: string(eventID)}
+	out := &store.Outgoing{UserID: cmd.UserID, LoginID: t.owner.loginID, ClientMessageID: cmd.ClientMessageID, EventID: string(eventID), CommandID: cmd.CommandID}
 	// A send that waited too long (behind an earlier send in the chat, say) doesn't go out,
-	// and the person decides. Checked again right before the hand-off, below.
-	if pastDeadline(cmd.NotAfter) {
+	// and the person decides. Checked again right before the hand-off, below. At the gate the
+	// deadline is the grant's own, checked again at the provider boundary.
+	if c.sendPast(cmd.NotAfter) {
 		out.Status, out.Error = protocol.StatusFailed, protocol.ErrExpired
+		if retake {
+			return c.emitSendStatus(ctx, t.owner, out.ClientMessageID, out.Status, "", out.Error)
+		}
 		if err = c.recordSend(ctx, t.owner, out, true); errors.Is(err, errAlreadyRecorded) {
 			return nil
 		}
@@ -523,7 +549,7 @@ func (c *Connector) handleSend(ctx context.Context, cmd *protocol.Command, check
 	if err != nil {
 		return err
 	}
-	pending := &pendingCommand{kind: pendingSend, owner: t.owner, clientMessageID: cmd.ClientMessageID, notAfter: cmd.NotAfter}
+	pending := &pendingCommand{kind: pendingSend, owner: t.owner, clientMessageID: cmd.ClientMessageID, notAfter: cmd.NotAfter, permit: permitFor(cmd)}
 	if cmd.Type == protocol.CommandEdit {
 		pending.kind, pending.targetEventID = pendingEdit, cmd.TargetEventID
 		edit := *content
@@ -542,7 +568,12 @@ func (c *Connector) handleSend(ctx context.Context, cmd *protocol.Command, check
 		return err
 	}
 	out.Status = protocol.StatusSubmitted
-	if err = c.recordSend(ctx, t.owner, out, true); errors.Is(err, errAlreadyRecorded) {
+	if retake {
+		err = c.recordRetake(ctx, t.owner, out)
+	} else {
+		err = c.recordSend(ctx, t.owner, out, true)
+	}
+	if errors.Is(err, errAlreadyRecorded) || errors.Is(err, store.ErrAttempt) {
 		// Raced with the same send: the other run owns it.
 		return nil
 	} else if err != nil {
@@ -553,7 +584,7 @@ func (c *Connector) handleSend(ctx context.Context, cmd *protocol.Command, check
 	// The last point before bridgev2 has it: sealing and recording took time (a key fetch, a
 	// database write), so the deadline is checked again, as the last thing before the
 	// hand-off.
-	if pastDeadline(cmd.NotAfter) {
+	if c.sendPast(cmd.NotAfter) {
 		c.stopTimer(pending)
 		c.settle(ctx, eventID, pending, protocol.StatusFailed, protocol.ErrExpired)
 		return nil
@@ -582,7 +613,7 @@ func (c *Connector) handleReact(ctx context.Context, cmd *protocol.Command, chec
 		return nil
 	}
 	eventID := ids.CommandEventID(cmd.UserID, cmd.CommandID)
-	pending := &pendingCommand{kind: pendingReact, owner: t.owner, targetEventID: cmd.TargetEventID, key: reactionKey(cmd.Key)}
+	pending := &pendingCommand{kind: pendingReact, owner: t.owner, targetEventID: cmd.TargetEventID, key: reactionKey(cmd.Key), permit: permitFor(cmd)}
 	c.trackPending(eventID, pending)
 	c.startTimeout(eventID, pending)
 	res := c.queue(ctx, t, &event.Event{
@@ -608,7 +639,7 @@ func (c *Connector) handleRedact(ctx context.Context, cmd *protocol.Command, che
 	}
 	redacts := id.EventID(cmd.TargetEventID)
 	// A successful unreact is reported as reactionRemove, which the key distinguishes.
-	pending := &pendingCommand{kind: pendingRedact, owner: t.owner, targetEventID: cmd.TargetEventID}
+	pending := &pendingCommand{kind: pendingRedact, owner: t.owner, targetEventID: cmd.TargetEventID, permit: permitFor(cmd)}
 	if cmd.Type == protocol.CommandUnreact {
 		if cmd.Key == "" {
 			return badRequest("key is required")
@@ -681,7 +712,7 @@ func (c *Connector) handleMarkRead(ctx context.Context, cmd *protocol.Command, c
 		}},
 	}
 	evt.Mautrix.EventSource = event.SourceEphemeral
-	c.Bridge.QueueMatrixEvent(c.Bridge.BackgroundCtx, evt)
+	c.queueEphemeral(evt, permitFor(cmd))
 	return nil
 }
 
@@ -699,7 +730,7 @@ func (c *Connector) handleTyping(ctx context.Context, cmd *protocol.Command, che
 		Content: event.Content{Parsed: &event.TypingEventContent{UserIDs: typing}},
 	}
 	evt.Mautrix.EventSource = event.SourceEphemeral
-	c.Bridge.QueueMatrixEvent(c.Bridge.BackgroundCtx, evt)
+	c.queueEphemeral(evt, permitFor(cmd))
 	return nil
 }
 
@@ -721,7 +752,13 @@ func (c *Connector) handleLogout(ctx context.Context, cmd *protocol.Command, che
 // table, mautrix-whatsapp's fills numbers in from a map every login on the host shares,
 // mautrix-signal's adds a username from the shared ghost, and mautrix-gmessages's logs
 // numbers. Using them needs those connectors patched first.
-var numberIDNetworks = map[string]bool{"whatsapp": true, "testnet": true}
+var numberIDNetworks = map[string]bool{"whatsapp": true, "testnet": true, "fixture": true}
+
+// ContactSyncRequester is a network client that asks the person's own devices for their
+// contacts (an effect: the fixture network's, 3c), done as part of a contacts command.
+type ContactSyncRequester interface {
+	RequestContactSync(ctx context.Context) error
+}
 
 // handleSyncContacts sends, for each contact the login has a chat with whose ID is their
 // phone number, that number, to the login's owner only. It runs in the background, and the
@@ -735,7 +772,13 @@ func (c *Connector) handleSyncContacts(ctx context.Context, cmd *protocol.Comman
 		return err
 	}
 	o := &owner{userID: cmd.UserID, login: t.login.ID, loginID: cmd.LoginID}
+	permit := permitFor(cmd)
 	go func() {
+		if requester, ok := t.login.Client.(ContactSyncRequester); ok {
+			if err := requester.RequestContactSync(effect.WithPermit(c.Bridge.BackgroundCtx, permit)); err != nil {
+				c.Log.Warn().Str("code", effect.CodeOf(err)).Str("error_type", fmt.Sprintf("%T", err)).Msg("Asking for the person's contacts failed")
+			}
+		}
 		if err := c.syncNumbers(c.Bridge.BackgroundCtx, o); err != nil {
 			c.Log.Warn().Str("error_type", fmt.Sprintf("%T", err)).Msg("Syncing a login's contact numbers failed")
 		}
@@ -1069,10 +1112,11 @@ func (c *Connector) handleBackfill(ctx context.Context, cmd *protocol.Command, c
 		return nil
 	}
 	o := t.owner
+	permit := permitFor(cmd)
 	go func() {
 		bgCtx := c.Bridge.BackgroundCtx
 		more := false
-		resp, err := api.FetchMessages(bgCtx, bridgev2.FetchMessagesParams{
+		resp, err := api.FetchMessages(effect.WithPermit(bgCtx, permit), bridgev2.FetchMessagesParams{
 			// A slow fetch (asking the phone for more) is what lets `more: true` be followed.
 			Portal: t.portal, AnchorMessage: anchor, Count: cmd.Limit, Forward: false, AllowSlowFetch: true,
 		})
@@ -1269,6 +1313,29 @@ func (c *Connector) expirePending(eventID id.EventID) {
 		pending.timer = time.AfterFunc(c.SendTimeout, func() { c.expirePending(eventID) })
 		return
 	}
+	if isSendKind(pending.kind) && c.atGate() {
+		// Never crossed by now: it fails here, and its crossing record can no longer be set,
+		// so whatever of it is still held refuses at the gate (3c).
+		out := &store.Outgoing{
+			UserID: pending.owner.userID, LoginID: pending.owner.loginID, ClientMessageID: pending.clientMessageID,
+			Status: protocol.StatusFailed, Error: protocol.ErrNotConnected,
+		}
+		settled := false
+		err := c.recordUntilCommitted(func(ctx context.Context) error {
+			var err error
+			settled, err = c.recordUncrossed(ctx, pending.owner, out)
+			return err
+		})
+		if err == nil && settled {
+			pending.timedOut = true
+			if pending.returned {
+				c.releaseForRetention(eventID, pending)
+			} else {
+				pending.timer = time.AfterFunc(holdLimit*c.SendTimeout, func() { c.releaseHeld(eventID, pending) })
+			}
+			return
+		}
+	}
 	if isSendKind(pending.kind) {
 		out := &store.Outgoing{
 			UserID: pending.owner.userID, LoginID: pending.owner.loginID, ClientMessageID: pending.clientMessageID,
@@ -1442,6 +1509,24 @@ func (c *Connector) handleOutcome(ctx context.Context, pending *pendingCommand, 
 		out := &store.Outgoing{
 			UserID: pending.owner.userID, LoginID: pending.owner.loginID, ClientMessageID: pending.clientMessageID, EventID: eventID,
 		}
+		if !success && c.atGate() {
+			// At the gate the crossing record decides: a send none of whose effects crossed
+			// (refused at the gate, or failed before its first byte left) never reached the
+			// provider, so it failed, and the person may send it again under its sendId.
+			crossed, err := c.Store.Crossed(ctx, out.UserID, out.ClientMessageID)
+			if err != nil {
+				return err
+			}
+			if !crossed {
+				out.Status, out.Error = protocol.StatusFailed, gateCode(ms.InternalError)
+				if out.Error == "" {
+					out.Error = protocol.ErrNotConnected
+				}
+				c.Log.Info().Str("code", out.Error).Str("gate", effect.CodeOf(ms.InternalError)).
+					Stringer("event_id", info.SourceEventID).Msg("Send never crossed")
+				return c.recordSend(ctx, pending.owner, out, false)
+			}
+		}
 		if !success {
 			// Only a refusal bridgev2 is sure of is a failure; anything else may have reached
 			// the network, so it is unknown and never retried here. A send whose attachment
@@ -1514,6 +1599,16 @@ func (c *Connector) MarkInFlightUnknown(ctx context.Context) error {
 	}
 	for _, out := range inFlight {
 		o := &owner{userID: out.UserID, loginID: out.LoginID}
+		if c.atGate() && !out.Crossed {
+			// Never crossed: nothing of it reached the provider, so it failed, and the person
+			// may send it again under its sendId (3c).
+			out.Status, out.Error = protocol.StatusFailed, protocol.ErrInternal
+			if settled, err := c.recordUncrossed(ctx, o, out); err != nil {
+				return err
+			} else if settled {
+				continue
+			}
+		}
 		out.Status, out.Error = protocol.StatusUnknown, protocol.ErrInternal
 		if err = c.recordSend(ctx, o, out, false); err != nil {
 			return err

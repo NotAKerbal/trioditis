@@ -345,6 +345,17 @@ func active() *Gate {
 	return process
 }
 
+// Resolve is the permit a context carries, or the one the host's resolver finds for it.
+func Resolve(ctx context.Context) *Permit {
+	if p := PermitFrom(ctx); p != nil {
+		return p
+	}
+	if cfg := process.config(); cfg.Resolve != nil {
+		return cfg.Resolve(ctx)
+	}
+	return nil
+}
+
 // Check is the process gate's Check, or ErrGateMissing before Install.
 func Check(ctx context.Context, site Site, at At) (context.Context, *Lease, error) {
 	g := active()

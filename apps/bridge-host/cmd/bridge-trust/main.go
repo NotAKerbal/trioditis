@@ -3,6 +3,8 @@
 //
 //	bridge-trust run                          serve both listeners (default)
 //	bridge-trust init <marker id> <generation> make a new install's store, with its marker
+//	bridge-trust fence set|lift <network|*>   fence a network's bridge host (its effect gate
+//	                                          refuses everything) or lift it (3c; 3d's runner)
 //
 // Settings, from the environment:
 //
@@ -38,6 +40,9 @@ import (
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trust"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trustproto"
 )
+
+// fixtureCommand is set only in a -tags fixture build (fixture.go).
+var fixtureCommand func(ctx context.Context, store *trust.Store, args []string) error
 
 func env(name, fallback string) string {
 	if value := os.Getenv(name); value != "" {
@@ -85,6 +90,35 @@ func run(log zerolog.Logger, args []string) error {
 		}
 		log.Info().Msg("Made the binding store")
 		return nil
+	case "fence":
+		if len(args) != 3 || (args[1] != "set" && args[1] != "lift") {
+			return errors.New("usage: bridge-trust fence set|lift <network|*>")
+		}
+		store, err := trust.Open(dataDir, log.With().Str("db_section", "trust").Logger())
+		if err != nil {
+			return fmt.Errorf("opening the binding store: %w", err)
+		}
+		defer store.Close()
+		if args[1] == "set" {
+			err = store.SetFence(context.Background(), args[2], time.Now())
+		} else {
+			err = store.LiftFence(context.Background(), args[2])
+		}
+		if err != nil {
+			return err
+		}
+		log.Info().Str("scope", args[2]).Str("fence", args[1]).Msg("Fence changed")
+		return nil
+	case "fixture":
+		if fixtureCommand == nil {
+			return errors.New("this build has no fixture commands")
+		}
+		store, err := trust.Open(dataDir, log.With().Str("db_section", "trust").Logger())
+		if err != nil {
+			return fmt.Errorf("opening the binding store: %w", err)
+		}
+		defer store.Close()
+		return fixtureCommand(context.Background(), store, args[1:])
 	case "run":
 	default:
 		return fmt.Errorf("unknown command %q", command)

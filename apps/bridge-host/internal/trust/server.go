@@ -64,6 +64,7 @@ func (s *Service) BindRoutes() http.Handler {
 func (s *Service) HostRoutes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/bindings/{userId}", s.handleRead)
+	mux.HandleFunc("GET /v1/fence", s.handleFence)
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
 		if _, err := Read(s.Files); err != nil {
 			refuse(w, http.StatusServiceUnavailable, "unavailable")
@@ -217,8 +218,21 @@ func (s *Service) handleRead(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusServiceUnavailable, "unavailable")
 		return
 	}
+	// The effect gate's read names its network: the answer then says whether it is fenced, in
+	// the same uncached call (3c).
+	fenced := false
+	if network := r.URL.Query().Get("network"); network != "" {
+		if !fenceScope.MatchString(network) || network == AllNetworks {
+			refuse(w, http.StatusBadRequest, "bad_request")
+			return
+		}
+		if fenced, err = s.Store.Fenced(r.Context(), network); err != nil {
+			refuse(w, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+	}
 	answer(w, http.StatusOK, trustproto.HostBinding{Iss: b.Iss, Sub: b.Sub, UserID: b.UserID, IK: b.IK, SK: b.SK, KV: b.KV,
-		PinEpoch: b.PinEpoch, Rep: state.Rep, BridgeEpoch: state.BridgeEpoch})
+		PinEpoch: b.PinEpoch, Rep: state.Rep, BridgeEpoch: state.BridgeEpoch, Fenced: fenced})
 }
 
 // Limits caps unauthenticated requests per address and in total (token buckets), before any

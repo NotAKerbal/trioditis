@@ -133,6 +133,7 @@ func main() {
 		log.Fatal().Err(err).Msg("Refusing to start")
 	}
 	cfg.HoldCommands = spec.HoldCommands
+	cfg.Gated = spec.Gated
 	cfg.CommandAddr = "http://" + cfg.ListenAddr
 	if command == "run" && os.Getenv("LOGIN_BROWSER_URL") != "" {
 		launcher, err := signinLauncher(spec, log)

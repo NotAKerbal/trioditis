@@ -170,6 +170,16 @@ var upgrades = dbutil.BuildUpgradeTable().
 			`CREATE TABLE trioditis_incarnation (portal_id TEXT NOT NULL, incarnation BIGINT NOT NULL, retired BOOLEAN NOT NULL, PRIMARY KEY (portal_id, incarnation))`,
 		})
 	}).
+	WithRaw(12, 13, 0, "Send attempts and crossing records", dbutil.TxnModeOn, func(ctx context.Context, db *dbutil.Database) error {
+		// The effect gate (ADR 0016 of the v2 repository, phase 3 slice 3c; gap 4): a send's
+		// sendId is upstream's clientMessageId; each attempt is the command that runs it, and its
+		// crossing record is set, durably, before its first effect leaves for the provider. A
+		// send that never crossed may run again under its sendId; one that crossed never does.
+		return execAll(ctx, db, []string{
+			`ALTER TABLE trioditis_outgoing ADD COLUMN command_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE trioditis_outgoing ADD COLUMN crossed BOOLEAN NOT NULL DEFAULT FALSE`,
+		})
+	}).
 	Finish()
 
 // InflightMessage names a message by its login and network message ID, as bridgev2 keeps it.
@@ -797,15 +807,19 @@ type Outgoing struct {
 	EventID         string
 	Status          string
 	Error           string
+	// CommandID is the command running this attempt at the send (core mode); Crossed says its
+	// crossing record is set: something of it may have reached the provider.
+	CommandID string
+	Crossed   bool
 }
 
 var ErrNotFound = errors.New("store: not found")
 
-const outgoingColumns = `user_id, login_id, client_message_id, event_id, status, error`
+const outgoingColumns = `user_id, login_id, client_message_id, event_id, status, error, command_id, crossed`
 
 func scanOutgoing(row interface{ Scan(...any) error }) (*Outgoing, error) {
 	var out Outgoing
-	err := row.Scan(&out.UserID, &out.LoginID, &out.ClientMessageID, &out.EventID, &out.Status, &out.Error)
+	err := row.Scan(&out.UserID, &out.LoginID, &out.ClientMessageID, &out.EventID, &out.Status, &out.Error, &out.CommandID, &out.Crossed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -822,9 +836,9 @@ func (s *Store) GetOutgoing(ctx context.Context, userID, clientMessageID string)
 // message ID exists.
 func (s *Store) InsertOutgoing(ctx context.Context, out *Outgoing) (bool, error) {
 	res, err := s.DB.Exec(ctx,
-		`INSERT INTO trioditis_outgoing (`+outgoingColumns+`, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7)
+		`INSERT INTO trioditis_outgoing (`+outgoingColumns+`, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		 ON CONFLICT (user_id, client_message_id) DO NOTHING`,
-		out.UserID, out.LoginID, out.ClientMessageID, out.EventID, out.Status, out.Error, time.Now().UnixMilli(),
+		out.UserID, out.LoginID, out.ClientMessageID, out.EventID, out.Status, out.Error, out.CommandID, false, time.Now().UnixMilli(),
 	)
 	if err != nil {
 		return false, err
@@ -840,6 +854,72 @@ func (s *Store) SetOutgoingStatus(ctx context.Context, userID, clientMessageID, 
 		userID, clientMessageID, status, errMsg, time.Now().UnixMilli(),
 	)
 	return err
+}
+
+// ErrAttempt is a send attempt the store refused: another command holds its sendId, or it
+// crossed, or it was settled meanwhile.
+var ErrAttempt = errors.New("store: the send attempt isn't this command's to take")
+
+// RetakeOutgoing makes a new attempt at a send that never crossed and was settled as failed:
+// the row is the new command's, submitted again. It refuses (ErrAttempt) a send that crossed,
+// one still in flight, or one another command took first.
+func (s *Store) RetakeOutgoing(ctx context.Context, userID, clientMessageID, commandID, loginID, eventID string) error {
+	res, err := s.DB.Exec(ctx,
+		`UPDATE trioditis_outgoing SET status=$3, error='', command_id=$4, login_id=$5, event_id=$6, updated_at=$7
+		 WHERE user_id=$1 AND client_message_id=$2 AND status=$8 AND crossed=FALSE AND command_id<>$4`,
+		userID, clientMessageID, protocol.StatusSubmitted, commandID, loginID, eventID, time.Now().UnixMilli(), protocol.StatusFailed)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrAttempt
+	}
+	return nil
+}
+
+// Cross sets a send attempt's crossing record: only for the command that holds it, while it
+// is submitted. Committed before it returns.
+func (s *Store) Cross(ctx context.Context, userID, clientMessageID, commandID string) error {
+	res, err := s.DB.Exec(ctx,
+		`UPDATE trioditis_outgoing SET crossed=TRUE, updated_at=$4
+		 WHERE user_id=$1 AND client_message_id=$2 AND command_id=$3 AND status=$5`,
+		userID, clientMessageID, commandID, time.Now().UnixMilli(), protocol.StatusSubmitted)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrAttempt
+	}
+	return nil
+}
+
+// Crossed says whether a send's crossing record is set.
+func (s *Store) Crossed(ctx context.Context, userID, clientMessageID string) (bool, error) {
+	var crossed bool
+	err := s.DB.QueryRow(ctx, `SELECT crossed FROM trioditis_outgoing WHERE user_id=$1 AND client_message_id=$2`, userID, clientMessageID).Scan(&crossed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return crossed, err
+}
+
+// SettleUncrossed sets a submitted send's status only if it never crossed: a send that may
+// have reached the provider is never settled as if it hadn't. It returns false when the record
+// says it crossed (or it isn't submitted).
+func (s *Store) SettleUncrossed(ctx context.Context, userID, clientMessageID, status, errMsg string) (bool, error) {
+	res, err := s.DB.Exec(ctx,
+		`UPDATE trioditis_outgoing SET status=$3, error=$4, updated_at=$5
+		 WHERE user_id=$1 AND client_message_id=$2 AND status=$6 AND crossed=FALSE`,
+		userID, clientMessageID, status, errMsg, time.Now().UnixMilli(), protocol.StatusSubmitted)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // OutgoingInFlight lists sends whose outcome wasn't recorded, such as those interrupted by

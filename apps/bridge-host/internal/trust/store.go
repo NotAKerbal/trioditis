@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS trust_audit (
 	sub     TEXT   NOT NULL,
 	outcome TEXT   NOT NULL
 );
+CREATE TABLE IF NOT EXISTS trust_fence (scope TEXT PRIMARY KEY, since BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS trust_meta (
 	id         INTEGER PRIMARY KEY CHECK (id = 1),
 	store_id   TEXT    NOT NULL,

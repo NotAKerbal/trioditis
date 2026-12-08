@@ -112,7 +112,7 @@ func TestSubmittedCookiesStayWithTheConnector(t *testing.T) {
 	}}
 	s := &loginSession{c: &Connector{}, process: proc, ctx: context.Background(), done: true}
 	input := map[string]string{"SID": "value"}
-	s.submitInput(step, input, true)
+	s.submitInput(s.ctx, step, input, true)
 	if len(input) != 0 {
 		t.Fatalf("the submitted copy wasn't cleared: %v", input)
 	}

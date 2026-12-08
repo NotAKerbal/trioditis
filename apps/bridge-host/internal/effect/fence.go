@@ -430,6 +430,15 @@ func (f *Fence) start(key string, drain, ack time.Duration) Result {
 	return res
 }
 
+// Reset opens every scope and forgets every lease and connection: a new host in a process
+// whose previous one stopped (tests; a server runs one host per process).
+func (f *Fence) Reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.scopes = make(map[string]*scope)
+	f.signal()
+}
+
 // ErrStuck is a fence lift refused: an operation never acknowledged its revocation, so only
 // replacing the process (`bridge-fence recover`, 3d) lifts it.
 var ErrStuck = errors.New("effect: the scope is stuck fenced until the process is replaced")

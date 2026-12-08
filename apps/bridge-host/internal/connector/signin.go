@@ -55,7 +55,7 @@ func (s *loginSession) newBrowser(stepID string, step *bridgev2.LoginStep) *sign
 			clear(values)
 			return
 		}
-		s.submitInput(step, values, true)
+		s.submitInput(s.ctx, step, values, true)
 	}, func(err error) {
 		// A hidden step that can't finish would leave the person waiting for good.
 		if s.claim(stepID) {

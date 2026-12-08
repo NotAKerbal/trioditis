@@ -36,6 +36,10 @@ type Network struct {
 	// HoldCommands, if set, holds the host's stored commands while it says so: the fixture
 	// network's test seam only (connector.Options.Hold).
 	HoldCommands func() bool
+	// Gated says every submission point of the network's connector passes the effect gate
+	// (ADR 0016 of the v2 repository, phase 3 slice 3c; connector.Options.Gated). Only the
+	// fixture's is in 3c; each real network's becomes so with its forks' hooks (3j–3o).
+	Gated bool
 }
 
 var registry = map[string]Network{}

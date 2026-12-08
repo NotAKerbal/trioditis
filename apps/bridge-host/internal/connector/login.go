@@ -17,6 +17,7 @@ import (
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/bridgev2"
 
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ids"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/protocol"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/signin"
@@ -96,6 +97,9 @@ func (c *Connector) handleLoginStart(ctx context.Context, cmd *protocol.Command,
 		return err
 	}
 	sessionCtx, cancel := context.WithCancel(c.Bridge.BackgroundCtx)
+	// The login's effects run under the connect's permit (its login deadline is the grant's,
+	// until 3f renews it), each later step's under its own command's (submitInput).
+	sessionCtx = effect.WithPermit(sessionCtx, permitFor(cmd))
 	s := &loginSession{c: c, id: cmd.LoginSessionID, userID: cmd.UserID, process: process, ctx: sessionCtx, cancel: cancel}
 	c.logins.Store(s.id, s)
 	go func() {
@@ -171,7 +175,7 @@ func (c *Connector) handleLoginSubmit(ctx context.Context, cmd *protocol.Command
 		clear(plain.Input)
 		return nil
 	}
-	go s.submitInput(step, plain.Input, false)
+	go s.submitInput(effect.WithPermit(s.ctx, permitFor(cmd)), step, plain.Input, false)
 	return nil
 }
 
@@ -181,7 +185,7 @@ func (c *Connector) handleLoginSubmit(ctx context.Context, cmd *protocol.Command
 // it as its cookie jar for the rest of the login, and clearing it under the connector left the
 // request finishing Google pairing with no cookies (a 401). decoded says its cookies are
 // already percent-decoded, as the sign-in browser's are.
-func (s *loginSession) submitInput(step *bridgev2.LoginStep, input map[string]string, decoded bool) {
+func (s *loginSession) submitInput(ctx context.Context, step *bridgev2.LoginStep, input map[string]string, decoded bool) {
 	var next *bridgev2.LoginStep
 	var err error
 	switch step.Type {
@@ -191,7 +195,7 @@ func (s *loginSession) submitInput(step *bridgev2.LoginStep, input map[string]st
 			err = errors.New("login process doesn't accept input")
 			break
 		}
-		next, err = proc.SubmitUserInput(s.ctx, handOver(input))
+		next, err = proc.SubmitUserInput(ctx, handOver(input))
 	case bridgev2.LoginStepTypeCookies:
 		proc, ok := s.process.(bridgev2.LoginProcessCookies)
 		if !ok {
@@ -208,7 +212,7 @@ func (s *loginSession) submitInput(step *bridgev2.LoginStep, input map[string]st
 		s.lock.Lock()
 		s.cookieFields = fields
 		s.lock.Unlock()
-		next, err = proc.SubmitCookies(s.ctx, handOver(input))
+		next, err = proc.SubmitCookies(ctx, handOver(input))
 	default:
 		err = errors.New("the current login step doesn't take input")
 	}

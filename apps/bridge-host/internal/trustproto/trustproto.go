@@ -204,4 +204,7 @@ type HostBinding struct {
 	PinEpoch    int64  `json:"pinEpoch"`
 	Rep         int64  `json:"rep"`
 	BridgeEpoch int64  `json:"bridgeEpoch"`
+	// Fenced is the trust service's fence for the network the read named (the effect gate's
+	// reads, 3c); false when the read named none.
+	Fenced bool `json:"fenced,omitempty"`
 }

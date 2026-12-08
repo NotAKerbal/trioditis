@@ -1,0 +1,229 @@
+package connector
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/event"
+
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/protocol"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/store"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trust"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trustclient"
+)
+
+// The connector's side of the effect gate (ADR 0016 of the v2 repository, phase 3 slice 3c):
+// each command's connector work runs under its permit; the gate's Authority is the trust
+// service and the trust files, read fresh; its Crossings are the store's crossing records.
+
+// legacyKinds maps a relayed command's type to the signed kind a permit names (a host not in
+// core mode, whose commands aren't signed).
+var legacyKinds = map[string]string{
+	protocol.CommandSend: "send", protocol.CommandEdit: "edit", protocol.CommandReact: "react",
+	protocol.CommandUnreact: "unreact", protocol.CommandRedact: "redact", protocol.CommandMarkRead: "read",
+	protocol.CommandTyping: "typing", protocol.CommandBackfill: "backfill", protocol.CommandSyncContacts: "contacts",
+	protocol.CommandStartChat: "chatStart", protocol.CommandLoginStart: "connect", protocol.CommandLoginSubmit: "loginInput",
+	protocol.CommandLoginCancel: "loginCancel", protocol.CommandLogout: "disconnect",
+}
+
+// permitFor is the permit a command's connector work runs under: from what it was admitted
+// under (core mode), or, for an unsigned command, its type alone (legacy mode checks no
+// permit's epochs).
+func permitFor(cmd *protocol.Command) *effect.Permit {
+	p := &effect.Permit{
+		CommandID: cmd.CommandID, UserID: cmd.UserID, Account: cmd.LoginID, LoginSession: cmd.LoginSessionID,
+		Kind: legacyKinds[cmd.Type],
+	}
+	if cmd.Type == protocol.CommandSend || cmd.Type == protocol.CommandEdit {
+		p.SendID = cmd.ClientMessageID
+	}
+	if a := cmd.Admitted; a != nil {
+		p.Kind, p.Iss, p.Sub = a.Kind, a.Iss, a.Sub
+		p.Rep, p.BridgeEpoch, p.PinEpoch, p.KV, p.GrantExp = a.Rep, a.BridgeEpoch, a.PinEpoch, a.KV, a.GrantExp
+	} else if cmd.NotAfter > 0 {
+		p.GrantExp = (cmd.NotAfter + 999) / 1000
+	}
+	return p
+}
+
+// atGate says sends' deadlines and outcomes are decided at the provider boundary: core mode, on
+// a network whose every submission point passes the gate. Elsewhere upstream's hand-off margins
+// and outcomes stand (gap 3): an ungated network has no point where a later check can run.
+func (c *Connector) atGate() bool { return c.Trust != nil && c.Gated }
+
+// ephemeral holds the permits of read marks and typing while bridgev2 handles them: an
+// ephemeral event has no ID, so the gate's resolver finds its permit by the event itself.
+type ephemeralPermits struct{ m sync.Map } // *event.Event → *effect.Permit
+
+// ResolvePermit is the gate's resolver: the permit of the Matrix event bridgev2's handler
+// context carries, if it is one of this connector's commands.
+func (c *Connector) ResolvePermit(ctx context.Context) *effect.Permit {
+	evt := bridgev2.GetMatrixEventFromContext(ctx)
+	if evt == nil {
+		return nil
+	}
+	if raw, ok := c.ephemeral.m.Load(evt); ok {
+		return raw.(*effect.Permit)
+	}
+	if evt.ID == "" {
+		return nil
+	}
+	if raw, ok := c.pending.Load(evt.ID); ok {
+		return raw.(*pendingCommand).permit
+	}
+	return nil
+}
+
+// queueEphemeral hands bridgev2 a read mark or typing with its permit, for as long as bridgev2
+// handles it (synchronously: PortalEventBuffer 0). One it backgrounds loses its permit when
+// this returns, and its effect is refused.
+func (c *Connector) queueEphemeral(evt *event.Event, p *effect.Permit) {
+	c.ephemeral.m.Store(evt, p)
+	defer c.ephemeral.m.Delete(evt)
+	c.Bridge.QueueMatrixEvent(c.Bridge.BackgroundCtx, evt)
+}
+
+// Authority is the gate's source of truth in core mode: the person's binding and the network's
+// fence from the trust service in one uncached call, and the trust files, which must agree.
+type Authority struct {
+	Client  TrustCheck
+	Files   string
+	Network string
+}
+
+func (a *Authority) State(ctx context.Context, userID string) (*effect.TrustState, error) {
+	b, err := a.Client.BindingFor(ctx, userID, a.Network)
+	switch {
+	case errors.Is(err, trustclient.ErrUnbound):
+		return nil, effect.ErrUnbound
+	case err != nil:
+		return nil, effect.ErrTrustUnavailable
+	}
+	state, err := trust.Read(a.Files)
+	if err != nil || b.Iss != state.Iss || b.Rep != state.Rep || b.BridgeEpoch != state.BridgeEpoch {
+		return nil, effect.ErrTrustUnavailable
+	}
+	return &effect.TrustState{Iss: state.Iss, Sub: b.Sub, Rep: state.Rep, BridgeEpoch: state.BridgeEpoch,
+		PinEpoch: b.PinEpoch, KV: b.KV, Fenced: b.Fenced}, nil
+}
+
+// crossings is the gate's Crossings over the store.
+type crossings struct{ c *Connector }
+
+func (x crossings) Cross(ctx context.Context, p *effect.Permit) error {
+	if !x.c.atGate() {
+		// Upstream's outcomes stand; there is nothing for a record to decide.
+		return nil
+	}
+	err := x.c.Store.Cross(ctx, p.UserID, p.SendID, p.CommandID)
+	if err != nil && !errors.Is(err, store.ErrAttempt) {
+		x.c.Log.Warn().Str("error_type", errorType(err)).Msg("Writing a send's crossing record failed; refused")
+	}
+	return err
+}
+
+func (x crossings) Crossed(ctx context.Context, userID, sendID string) (bool, error) {
+	return x.c.Store.Crossed(ctx, userID, sendID)
+}
+
+// GateConfig is the host's policy for the process's gate.
+func (c *Connector) GateConfig() effect.Config {
+	cfg := effect.Config{Crossings: crossings{c}, Resolve: c.ResolvePermit, Log: c.Log, Now: c.now}
+	if c.Trust != nil {
+		cfg.Authority = &Authority{Client: c.Trust, Files: c.TrustFiles, Network: c.Network}
+	}
+	return cfg
+}
+
+// gateCode is the protocol code for an effect the gate refused before it crossed.
+func gateCode(err error) string {
+	switch effect.CodeOf(err) {
+	case effect.CodeExpired:
+		return protocol.ErrExpired
+	case "":
+		return ""
+	default:
+		return protocol.ErrNotConnected
+	}
+}
+
+// grantPast is a core-mode deadline (the grant's exp, as notAfter in milliseconds) reached:
+// exclusive, as the gate compares it.
+func (c *Connector) grantPast(notAfter int64) bool {
+	return notAfter > 0 && !c.now().Before(time.UnixMilli(notAfter))
+}
+
+// sendPast is a send's deadline passed before its hand-off: at the gate, the grant's own exp;
+// elsewhere upstream's HandoffMargin before it.
+func (c *Connector) sendPast(notAfter int64) bool {
+	if c.atGate() {
+		return c.grantPast(notAfter)
+	}
+	return pastDeadline(notAfter)
+}
+
+// sendIDFree is admission's check of a send's sendId at the gate (gap 4): free, or held by a
+// send that never crossed and failed (it may go again), or by this very command. A send that
+// crossed (sent, unknown, or a crossing record set) is refused, and so is one still in flight
+// under another command: one sendId sends once.
+func (c *Connector) sendIDFree(ctx context.Context, cmd *protocol.Command) error {
+	existing, err := c.Store.GetOutgoing(ctx, cmd.UserID, cmd.ClientMessageID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return nil
+	case err != nil:
+		return err
+	case existing.CommandID == cmd.CommandID:
+		return nil
+	case existing.Crossed || existing.Status == protocol.StatusSent || existing.Status == protocol.StatusUnknown:
+		return conflict(protocol.ErrInvalidCommand, "the send may have reached the network; a new attempt needs a new sendId")
+	case existing.Status == protocol.StatusSubmitted:
+		return conflict(protocol.ErrInvalidCommand, "the send is already under way")
+	}
+	return nil
+}
+
+// recordRetake makes a new attempt at a send that never crossed: its row is this command's,
+// submitted again, with its status event.
+func (c *Connector) recordRetake(ctx context.Context, o *owner, out *store.Outgoing) error {
+	evt := &protocol.Event{
+		Type: protocol.EventSendStatus, UserID: o.userID, LoginID: o.loginID,
+		ClientMessageID: out.ClientMessageID, Status: out.Status, At: time.Now().UnixMilli(),
+	}
+	err := c.Store.Txn(ctx, func(ctx context.Context) error {
+		if err := c.Store.RetakeOutgoing(ctx, out.UserID, out.ClientMessageID, out.CommandID, out.LoginID, out.EventID); err != nil {
+			return err
+		}
+		return c.Store.Append(ctx, evt)
+	})
+	if err == nil {
+		c.Notify()
+	}
+	return err
+}
+
+// recordUncrossed settles a submitted send only if it never crossed, with its status event; it
+// returns false, recording nothing, when its crossing record is set.
+func (c *Connector) recordUncrossed(ctx context.Context, o *owner, out *store.Outgoing) (bool, error) {
+	evt := &protocol.Event{
+		Type: protocol.EventSendStatus, UserID: o.userID, LoginID: o.loginID,
+		ClientMessageID: out.ClientMessageID, Status: out.Status, Error: out.Error, At: time.Now().UnixMilli(),
+	}
+	settled := false
+	err := c.Store.Txn(ctx, func(ctx context.Context) error {
+		ok, err := c.Store.SettleUncrossed(ctx, out.UserID, out.ClientMessageID, out.Status, out.Error)
+		if err != nil || !ok {
+			return err
+		}
+		settled = true
+		return c.Store.Append(ctx, evt)
+	})
+	if err == nil && settled {
+		c.Notify()
+	}
+	return settled, err
+}

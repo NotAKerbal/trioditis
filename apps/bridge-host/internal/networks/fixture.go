@@ -37,7 +37,19 @@ func init() {
 			_, err := os.Stat(filepath.Join(fixtureDir(), "hold-commands"))
 			return err == nil
 		},
-		New: func() (bridgev2.NetworkConnector, error) { return testconnector.New(), nil },
+		// Every class of the fixture leaves through the effect gate (3c).
+		Gated: true,
+		New: func() (bridgev2.NetworkConnector, error) {
+			n := testconnector.New()
+			// The fake provider (cmd/fixture-provider), if the stack runs one: every class is
+			// then written to it over a socket and HTTP. Stall switches live in the fixture's
+			// folder (stall/<point>).
+			if socket, web := os.Getenv("BRIDGE_FIXTURE_PROVIDER_SOCKET"), os.Getenv("BRIDGE_FIXTURE_PROVIDER_HTTP"); socket != "" && web != "" {
+				n.Provider = &testconnector.ProviderConfig{Socket: socket, HTTP: web}
+			}
+			n.SetStallDir(fixtureDir())
+			return n, nil
+		},
 		Background: func(ctx context.Context, conn bridgev2.NetworkConnector, log zerolog.Logger) func() {
 			n, ok := conn.(*testconnector.Network)
 			if !ok {

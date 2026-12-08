@@ -51,12 +51,22 @@ func New(baseURL string) (*Client, error) {
 
 // Binding reads a person's binding, fresh every time.
 func (c *Client) Binding(ctx context.Context, userID string) (*trustproto.HostBinding, error) {
+	return c.BindingFor(ctx, userID, "")
+}
+
+// BindingFor reads a person's binding and, in the same call, whether network is fenced (the
+// effect gate's read, 3c).
+func (c *Client) BindingFor(ctx context.Context, userID, network string) (*trustproto.HostBinding, error) {
 	if !trustproto.ValidUserID(userID) {
 		return nil, ErrUnbound
 	}
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+"/v1/bindings/"+url.PathEscape(userID), nil)
+	target := c.URL + "/v1/bindings/" + url.PathEscape(userID)
+	if network != "" {
+		target += "?network=" + url.QueryEscape(network)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -98,4 +108,30 @@ func (c *Client) FetchKeys(ctx context.Context, userID string) (*protocol.Recipi
 func (c *Client) Check(ctx context.Context, userID string) error {
 	_, err := c.Binding(ctx, userID)
 	return err
+}
+
+// Fenced reads whether the trust service fences network (the host's fence watcher, 3c).
+func (c *Client) Fenced(ctx context.Context, network string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+"/v1/fence?network="+url.QueryEscape(network), nil)
+	if err != nil {
+		return false, err
+	}
+	res, err := c.HTTP.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("%w: %T", ErrUnavailable, err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("%w: status %d", ErrUnavailable, res.StatusCode)
+	}
+	var answer struct {
+		Network string `json:"network"`
+		Fenced  bool   `json:"fenced"`
+	}
+	if err = json.NewDecoder(http.MaxBytesReader(nil, res.Body, 4<<10)).Decode(&answer); err != nil || answer.Network != network {
+		return false, ErrUnavailable
+	}
+	return answer.Fenced, nil
 }
