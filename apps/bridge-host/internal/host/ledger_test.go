@@ -987,7 +987,9 @@ func TestADisconnectRacingAnotherPersonsReplacement(t *testing.T) {
 	time.Sleep(time.Second)
 	stalls.Release("ledger-after-begin")
 	waitUntil(t, "bob's install", 10*time.Second, func() bool { return g.row(session).State == trust.LedgerInstalled })
-	time.Sleep(2 * time.Second) // alice's disconnect has had the lock, and given up
+	waitUntil(t, "alice's disconnect giving up on the replaced account", 10*time.Second, func() bool {
+		return ledger.Process().StaleDisconnects() > 0
+	})
 	bobs := g.row(session)
 	if bobs.State != trust.LedgerInstalled || bobs.Sub != bob.sub {
 		t.Fatalf("bob's row after the race: %+v", bobs)

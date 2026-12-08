@@ -84,7 +84,13 @@ type state struct {
 	// inflight is the accounts an install of this host holds the lock of (the reconciler leaves
 	// their host accounts alone).
 	inflight sync.Map // *install token → login ID
+	// stale counts disconnects that found their account replaced (ErrStaleDisconnect).
+	stale atomic.Int64
 }
+
+// StaleDisconnects is how many disconnects of this host found their account replaced for another
+// person while they waited, and did nothing (tests wait on it).
+func (l *Ledger) StaleDisconnects() int64 { return l.state().stale.Load() }
 
 func (l *Ledger) state() *state {
 	if s := l.st.Load(); s != nil {
@@ -540,6 +546,7 @@ func (l *Ledger) Disconnect(ctx context.Context, loginID, command string, deadli
 	// row was settled by that replacement (superseded, pending).
 	if !current() {
 		cfg.Log.Info().Str("command_id", command).Msg("A disconnect's account was replaced while it waited; left as it is")
+		st.stale.Add(1)
 		return ErrStaleDisconnect
 	}
 	row, err := cfg.Store.LedgerRow(ctx, cfg.Network, loginID, store.LedgerKindAccount)

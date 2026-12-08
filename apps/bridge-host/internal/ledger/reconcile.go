@@ -123,7 +123,13 @@ func (l *Ledger) Reconcile(ctx context.Context, br *bridgev2.Bridge, live func(s
 		note(l.reconcileAccount(ctx, br, loginID, &out))
 		unlock()
 	}
-	cfg.Log.Info().Int("settled", out.Settled).Int("finished", out.Finished).Int("aborted", out.Aborted).
+	// A run that did or left something is told at info; an idle one (every 30 s on a quiet host)
+	// only at debug.
+	evt := cfg.Log.Debug()
+	if out != (Reconciled{}) {
+		evt = cfg.Log.Info()
+	}
+	evt.Int("settled", out.Settled).Int("finished", out.Finished).Int("aborted", out.Aborted).
 		Int("lost", out.Lost).Int("stale", out.Stale).Int("skipped", out.Skipped).Int("unchecked", out.Unchecked).
 		Msg("Ledger reconciled")
 	return out, failed
