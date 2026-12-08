@@ -226,10 +226,10 @@ index 0000000000000000000000000000000000000000..13a5d5ce5ade0e33bfda9c14af6e5f9e
 +}
 diff --git b/bridgev2/trioditis_ledger.go b/bridgev2/trioditis_ledger.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..66b3f9363292d58c32c70d553d4fa6a246c1a067
+index 0000000000000000000000000000000000000000..5a8e8169bc8529f80f0ff406ffb00de8f642c193
 --- /dev/null
 +++ b/bridgev2/trioditis_ledger.go
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,90 @@
 +// Trioditis: the install commit's hook in this package (ADR 0016 of the v2 repository, phase 3
 +// slice 3c-2). An account lives in the host's database (user_login) and its row in the trust
 +// service's provider-state ledger, so an install is one commit across two stores, ordered by
@@ -276,6 +276,15 @@ index 0000000000000000000000000000000000000000..66b3f9363292d58c32c70d553d4fa6a2
 +	// refuses (rolling the transaction back) unless the account's host row still names the
 +	// install's base, and writes the host row naming the install's ledger row.
 +	Commit(ctx context.Context) error
++	// Written runs inside step 2's transaction after the user_login write (a check's seam).
++	Written(ctx context.Context) error
++	// RetryCommit says whether step 2's transaction, which failed with err on its attempt'th try,
++	// runs again from fresh reads (a PostgreSQL serialization failure or deadlock, 40001 or
++	// 40P01, within a bounded number of tries, while the install lease's context is live), after
++	// waiting its backoff on that context (3c-2b). Every statement of step 2 is idempotent with a
++	// rolled-back try: the host row is compared with the base again, material is upserted, and
++	// user_login is inserted or updated as the first try would have.
++	RetryCommit(ctx context.Context, attempt int, err error) bool
 +	// Finish is step 3, once the transaction has committed. It never fails the install: what
 +	// doesn't land now is retried, and the account acts for no one until it does.
 +	Finish(ctx context.Context)
@@ -312,7 +321,7 @@ index 0000000000000000000000000000000000000000..66b3f9363292d58c32c70d553d4fa6a2
 +	return box.ledger.Lock(ctx, login)
 +}
 diff --git a/bridgev2/userlogin.go b/bridgev2/userlogin.go
-index 06904d1f18261db98b36b4b71fafa073952eef2a..0dd3cfa8d0239eb58220ffa57ee1e4ad9c669c53 100644
+index 06904d1f18261db98b36b4b71fafa073952eef2a..02ecefc42cc266f9670e38e0ccd92851364ade04 100644
 --- a/bridgev2/userlogin.go
 +++ b/bridgev2/userlogin.go
 @@ -192,10 +192,55 @@ type NewLoginParams struct {
@@ -371,7 +380,7 @@ index 06904d1f18261db98b36b4b71fafa073952eef2a..0dd3cfa8d0239eb58220ffa57ee1e4ad
  	data.BridgeID = user.BridgeID
  	data.UserMXID = user.MXID
  	if data.Metadata == nil {
-@@ -287,18 +332,24 @@ func (user *User) NewLogin(ctx context.Context, data *database.UserLogin, params
+@@ -287,18 +332,37 @@ func (user *User) NewLogin(ctx context.Context, data *database.UserLogin, params
  		ul.Log.Error().Msg("LoadUserLogin didn't fill Client in NewLogin")
  		return nil, fmt.Errorf("client not filled by LoadUserLogin")
  	}
@@ -382,15 +391,28 @@ index 06904d1f18261db98b36b4b71fafa073952eef2a..0dd3cfa8d0239eb58220ffa57ee1e4ad
 +	// Trioditis: step 2, user_login and the ledger's host row in one transaction (3c-2), on the
 +	// install lease's context (ctx): a grant's deadline or a fence's revocation at any point before
 +	// the commit rolls the whole transaction back.
-+	err = user.Bridge.DB.DoTxn(ul.Log.WithContext(ctx), nil, func(ctx context.Context) error {
-+		if err := inst.Commit(ctx); err != nil {
-+			return err
-+		}
-+		if doInsert {
-+			return user.Bridge.DB.UserLogin.Insert(ctx, ul.UserLogin)
++	// A serialization failure or deadlock rolls the whole transaction back and it runs again from
++	// fresh reads, a bounded number of times, while the lease lasts (3c-2b).
++	for attempt := 1; ; attempt++ {
++		err = user.Bridge.DB.DoTxn(ul.Log.WithContext(ctx), nil, func(ctx context.Context) error {
++			if err := inst.Commit(ctx); err != nil {
++				return err
++			}
++			var err error
++			if doInsert {
++				err = user.Bridge.DB.UserLogin.Insert(ctx, ul.UserLogin)
++			} else {
++				err = ul.Save(ctx)
++			}
++			if err != nil {
++				return err
++			}
++			return inst.Written(ctx)
++		})
++		if err == nil || !inst.RetryCommit(ctx, attempt, err) {
++			break
  		}
-+		return ul.Save(ctx)
-+	})
++	}
 +	if err != nil {
 +		return nil, err
 +	}

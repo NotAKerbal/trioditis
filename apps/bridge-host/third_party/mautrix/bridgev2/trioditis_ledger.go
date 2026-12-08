@@ -44,6 +44,15 @@ type LedgerInstall interface {
 	// refuses (rolling the transaction back) unless the account's host row still names the
 	// install's base, and writes the host row naming the install's ledger row.
 	Commit(ctx context.Context) error
+	// Written runs inside step 2's transaction after the user_login write (a check's seam).
+	Written(ctx context.Context) error
+	// RetryCommit says whether step 2's transaction, which failed with err on its attempt'th try,
+	// runs again from fresh reads (a PostgreSQL serialization failure or deadlock, 40001 or
+	// 40P01, within a bounded number of tries, while the install lease's context is live), after
+	// waiting its backoff on that context (3c-2b). Every statement of step 2 is idempotent with a
+	// rolled-back try: the host row is compared with the base again, material is upserted, and
+	// user_login is inserted or updated as the first try would have.
+	RetryCommit(ctx context.Context, attempt int, err error) bool
 	// Finish is step 3, once the transaction has committed. It never fails the install: what
 	// doesn't land now is retried, and the account acts for no one until it does.
 	Finish(ctx context.Context)

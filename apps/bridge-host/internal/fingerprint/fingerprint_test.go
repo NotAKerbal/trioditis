@@ -80,7 +80,7 @@ func TestDistinct(t *testing.T) {
 	if digests[again] != "twitter" {
 		t.Fatal("a rotating cookie changed the digest")
 	}
-	for _, k := range []string{KindFixtureSession, KindFixtureKey, KindFixtureSecret, KindFixtureCookie, KindFixturePIN} {
+	for _, k := range []string{KindFixtureSession, KindFixtureKey, KindFixtureSecret, KindFixtureCookie, KindFixturePIN, KindFixtureDevice} {
 		d, err = Token("fixture", k, "v")
 		add(k, d, err)
 	}

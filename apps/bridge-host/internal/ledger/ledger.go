@@ -420,7 +420,9 @@ func (noLock) Release()                                              {}
 
 type noInstall struct{}
 
-func (noInstall) Commit(context.Context) error { return nil }
+func (noInstall) Commit(context.Context) error                 { return nil }
+func (noInstall) Written(context.Context) error                { return nil }
+func (noInstall) RetryCommit(context.Context, int, error) bool { return false }
 func (noInstall) Finish(context.Context)       {}
 func (noInstall) Abort(context.Context)        {}
 
@@ -449,7 +451,13 @@ func (i *install) Commit(ctx context.Context) error {
 		i.cfg.Log.Info().Str("row", i.row.ID).Msg("An install's lease ended before its host transaction; rolled back")
 		return errLeaseEnded
 	}
+	if err := inject(ctx, "step2-host-row"); err != nil {
+		return err
+	}
 	if err := i.cfg.Store.CommitLedgerRow(ctx, i.cfg.Network, i.loginID, store.LedgerKindAccount, i.row.ID, i.row.Base.Row, i.row.Generation); err != nil {
+		return err
+	}
+	if err := inject(ctx, "step2-material"); err != nil {
 		return err
 	}
 	if len(i.material) > 0 {
@@ -459,6 +467,62 @@ func (i *install) Commit(ctx context.Context) error {
 	}
 	// A test seam: the host row written, user_login not yet (the transaction is open).
 	i.cfg.stall(ctx, "ledger-after-host-row")
+	return nil
+}
+
+// Written is step 2's last statement's seam: user_login written, the transaction open.
+func (i *install) Written(ctx context.Context) error { return inject(ctx, "step2-user-login") }
+
+// StepTwoAttempts bounds step 2's transaction's tries on a serialization failure or deadlock.
+// A variable so tests can change it.
+var StepTwoAttempts = 5
+
+// RetryCommit is step 2's retry (3c-2b): on a serialization failure or deadlock (40001, 40P01; a
+// busy SQLite alike), within StepTwoAttempts tries, after a jittered backoff waited on the
+// install lease's context; never once the lease has ended (its deadline, a fence's revocation),
+// so a retry never outlives the lease that authorized it.
+func (i *install) RetryCommit(ctx context.Context, attempt int, err error) bool {
+	if !store.Retryable(err) || attempt >= StepTwoAttempts {
+		if store.Retryable(err) {
+			i.cfg.Log.Warn().Str("row", i.row.ID).Int("attempts", attempt).Msg("Install: step 2 ran out of retries; rolled back")
+		}
+		return false
+	}
+	lease := i.leaseCtx
+	if lease == nil {
+		lease = ctx
+	}
+	backoff := min(FirstBackoff<<(attempt-1), MaxBackoff)
+	wait := backoff/2 + time.Duration(rand.Int64N(int64(backoff)))
+	select {
+	case <-lease.Done():
+		return false
+	case <-time.After(wait):
+	}
+	if lease.Err() != nil {
+		return false
+	}
+	i.cfg.Log.Info().Str("row", i.row.ID).Int("attempt", attempt+1).Msg("Install: step 2 serialized out; running it again")
+	return true
+}
+
+// Inject is a test seam: an error to return at a named statement of step 2 ("step2-host-row",
+// "step2-material", "step2-user-login"); nil everywhere but the tests.
+var injectFn atomic.Pointer[func(ctx context.Context, point string) error]
+
+// SetInject sets the test seam (nil clears it).
+func SetInject(fn func(ctx context.Context, point string) error) {
+	if fn == nil {
+		injectFn.Store(nil)
+		return
+	}
+	injectFn.Store(&fn)
+}
+
+func inject(ctx context.Context, point string) error {
+	if fn := injectFn.Load(); fn != nil {
+		return (*fn)(ctx, point)
+	}
 	return nil
 }
 

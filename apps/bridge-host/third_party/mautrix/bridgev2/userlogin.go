@@ -335,15 +335,28 @@ func (user *User) newLogin(ctx context.Context, data *database.UserLogin, params
 	// Trioditis: step 2, user_login and the ledger's host row in one transaction (3c-2), on the
 	// install lease's context (ctx): a grant's deadline or a fence's revocation at any point before
 	// the commit rolls the whole transaction back.
-	err = user.Bridge.DB.DoTxn(ul.Log.WithContext(ctx), nil, func(ctx context.Context) error {
-		if err := inst.Commit(ctx); err != nil {
-			return err
+	// A serialization failure or deadlock rolls the whole transaction back and it runs again from
+	// fresh reads, a bounded number of times, while the lease lasts (3c-2b).
+	for attempt := 1; ; attempt++ {
+		err = user.Bridge.DB.DoTxn(ul.Log.WithContext(ctx), nil, func(ctx context.Context) error {
+			if err := inst.Commit(ctx); err != nil {
+				return err
+			}
+			var err error
+			if doInsert {
+				err = user.Bridge.DB.UserLogin.Insert(ctx, ul.UserLogin)
+			} else {
+				err = ul.Save(ctx)
+			}
+			if err != nil {
+				return err
+			}
+			return inst.Written(ctx)
+		})
+		if err == nil || !inst.RetryCommit(ctx, attempt, err) {
+			break
 		}
-		if doInsert {
-			return user.Bridge.DB.UserLogin.Insert(ctx, ul.UserLogin)
-		}
-		return ul.Save(ctx)
-	})
+	}
 	if err != nil {
 		return nil, err
 	}

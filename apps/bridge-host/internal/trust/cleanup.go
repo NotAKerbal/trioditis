@@ -322,22 +322,31 @@ func newOrderID() string {
 // operator names (their Messages user ID) is bound at iss and the row is theirs, in the current
 // generation, eligible, with something a cleanup can do. Every outcome is audited.
 func (s *Store) OrderCleanup(ctx context.Context, iss, userID, row string, now time.Time) (*Order, error) {
-	if !trustproto.ValidUserID(userID) || !rowID(row) {
+	if !trustproto.ValidUserID(userID) {
+		return nil, ErrLedgerBadRequest
+	}
+	b, err := s.ForUser(ctx, iss, userID)
+	if err != nil {
+		if auditErr := s.audit(ctx, "bridge-cleanup", iss, "", "refused:unbound"); auditErr != nil {
+			return nil, auditErr
+		}
+		return nil, err
+	}
+	return s.OrderCleanupFor(ctx, b.Iss, b.Sub, row, now)
+}
+
+// OrderCleanupFor is OrderCleanup for a person already resolved to (iss, sub).
+func (s *Store) OrderCleanupFor(ctx context.Context, iss, sub, row string, now time.Time) (*Order, error) {
+	if !rowID(row) || iss == "" || sub == "" {
 		return nil, ErrLedgerBadRequest
 	}
 	var out *Order
-	var sub string
 	err := s.txn(ctx, func(ctx context.Context) error {
-		b, err := s.binding(ctx, `iss=$1 AND user_id=$2`, iss, userID)
-		if err != nil {
-			return err
-		}
-		sub = b.Sub
 		r, err := s.LedgerRowByID(ctx, row)
 		if err != nil {
 			return err
 		}
-		if err = s.owned(ctx, r, r.Network, b.Iss, b.Sub); err != nil {
+		if err = s.owned(ctx, r, r.Network, iss, sub); err != nil {
 			return err
 		}
 		if !cleanupEligible(r) {
@@ -349,7 +358,7 @@ func (s *Store) OrderCleanup(ctx context.Context, iss, userID, row string, now t
 		if !cleanable(r) {
 			return ErrLedgerManual
 		}
-		out = &Order{ID: newOrderID(), Row: r.ID, Revision: r.Revision, Network: r.Network, Iss: b.Iss, Sub: b.Sub,
+		out = &Order{ID: newOrderID(), Row: r.ID, Revision: r.Revision, Network: r.Network, Iss: iss, Sub: sub,
 			ExpiresAt: now.Add(OrderTTL).UnixMilli()}
 		_, err = s.db.Exec(ctx, `INSERT INTO trust_ledger_order (id, row_id, revision, network, iss, sub, created_at, expires_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, out.ID, out.Row, out.Revision, out.Network, out.Iss, out.Sub, now.UnixMilli(), out.ExpiresAt)
@@ -358,9 +367,6 @@ func (s *Store) OrderCleanup(ctx context.Context, iss, userID, row string, now t
 	outcome := "ordered"
 	if err != nil {
 		outcome = "refused:" + LedgerCode(err)
-		if errors.Is(err, ErrUnbound) {
-			outcome = "refused:unbound"
-		}
 	}
 	if auditErr := s.audit(ctx, "bridge-cleanup", iss, sub, outcome); auditErr != nil && err == nil {
 		return nil, auditErr

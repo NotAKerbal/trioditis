@@ -45,6 +45,9 @@ const (
 	KindFixtureSecret  = "fixture-secret"
 	KindFixtureCookie  = "fixture-cookie"
 	KindFixturePIN     = "fixture-pin"
+	// KindFixtureDevice is a device the fixture registers after an install (3c-2b), as Meta's
+	// encrypted-chat device.
+	KindFixtureDevice = "fixture-device"
 )
 
 // Cookies lists, per network, the session cookies a `cookies` fingerprint names, in order.
@@ -138,7 +141,7 @@ func GMPairing(network string, pairingID []byte) (Digest, error) {
 func Token(network, kind, token string) (Digest, error) {
 	switch kind {
 	case KindBskyRefresh, KindSlackToken, KindFixtureSession, KindFixtureKey, KindFixtureSecret,
-		KindFixtureCookie, KindFixturePIN:
+		KindFixtureCookie, KindFixturePIN, KindFixtureDevice:
 	default:
 		return "", ErrKind
 	}

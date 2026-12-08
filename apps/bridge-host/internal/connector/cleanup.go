@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"sync/atomic"
 
 	"github.com/rs/zerolog"
@@ -62,6 +63,18 @@ func (c *Connector) ledgerCommandsOK(cmd *protocol.Command) error {
 // cleanupsRun counts cleanups this connector has finished running (tests wait on it).
 var cleanupsRun atomic.Int64
 
+// lastRefused counts cleanups refused at their last check (or by their crossing), by code.
+var lastRefused sync.Map // code → *atomic.Int64
+
+// LastCheckRefusals is how many cleanups this process refused at their last check, by code
+// (tests).
+func LastCheckRefusals(code string) int64 {
+	if n, ok := lastRefused.Load(code); ok {
+		return n.(*atomic.Int64).Load()
+	}
+	return 0
+}
+
 // CleanupsRun is how many cleanups this process has finished running, refused or not.
 func CleanupsRun() int64 { return cleanupsRun.Load() }
 
@@ -113,6 +126,16 @@ func (c *Connector) handleLoginCleanup(ctx context.Context, cmd *protocol.Comman
 		row, err := ledger.Process().Cleanup(bg, ledger.CleanupRun{Permit: permit, Target: target, LastCheck: last}, remover, c.Trust)
 		if err != nil {
 			// Refused at the last check (or by the crossing): logged with its reason, as admission's.
+			code := "other"
+			var te *ledger.TargetError
+			var ce *CommandError
+			if errors.As(err, &te) {
+				code = te.Code
+			} else if errors.As(err, &ce) {
+				code = ce.Detail
+			}
+			n, _ := lastRefused.LoadOrStore(code, new(atomic.Int64))
+			n.(*atomic.Int64).Add(1)
 			_ = ledgerRefusal(bg, err)
 			return
 		}

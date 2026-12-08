@@ -69,6 +69,10 @@ type Provider struct {
 	switches map[string]bool
 	// sessions are the sessions the provider holds (made by a login step, removed by a logout).
 	sessions map[string]bool
+	// held is everything else a login or a registration left (3c-2b): "<kind>:<ref>" for a key,
+	// a secret, a cookie login's client, a device; madeBy each login session's made sessions.
+	held   map[string]bool
+	madeBy map[string][]string
 }
 
 type conn struct {
@@ -80,7 +84,8 @@ type conn struct {
 
 // New makes a provider that keeps its state and switches in dir ("" for memory only).
 func New(dir string) *Provider {
-	return &Provider{Dir: dir, conns: map[int]*conn{}, switches: map[string]bool{}, sessions: map[string]bool{}}
+	return &Provider{Dir: dir, conns: map[int]*conn{}, switches: map[string]bool{}, sessions: map[string]bool{},
+		held: map[string]bool{}, madeBy: map[string][]string{}}
 }
 
 // Set turns a switch on or off (Go tests).
@@ -228,6 +233,27 @@ func (p *Provider) routes() http.Handler {
 		// then be withheld (withhold-login, or withhold-login-<step>): the provider took the step
 		// and never said so.
 		p.record(Record{Session: session, Type: "login-step", ID: step, Ref: body["id"]})
+		p.mu.Lock()
+		switch step {
+		case "key", "secret":
+			if body["id"] != "" {
+				p.held[step+":"+body["id"]] = true
+			}
+		case "cookies":
+			p.held["client:"+session] = true
+		}
+		p.mu.Unlock()
+		// A session is made as the step arrives, before its answer (which may never come).
+		answer := map[string]string{"ok": "true"}
+		if step == "username" || step == "pin" {
+			sid := "s-" + newID()
+			p.mu.Lock()
+			p.sessions[sid] = true
+			p.madeBy[session] = append(p.madeBy[session], sid)
+			p.mu.Unlock()
+			p.record(Record{Session: session, Type: "session", Ref: sid})
+			answer["session"] = sid
+		}
 		for p.on("withhold-login") || p.on("withhold-login-"+step) {
 			select {
 			case <-r.Context().Done():
@@ -235,15 +261,6 @@ func (p *Provider) routes() http.Handler {
 				return
 			case <-time.After(50 * time.Millisecond):
 			}
-		}
-		answer := map[string]string{"ok": "true"}
-		if step == "username" || step == "pin" {
-			sid := "s-" + newID()
-			p.mu.Lock()
-			p.sessions[sid] = true
-			p.mu.Unlock()
-			p.record(Record{Session: session, Type: "session", Ref: sid})
-			answer["session"] = sid
 		}
 		_ = json.NewEncoder(w).Encode(answer)
 	})
@@ -278,10 +295,108 @@ func (p *Provider) routes() http.Handler {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"result": result})
 	})
+	// A device registered after an install (3c-2b): kept as it arrives (not idempotent: each
+	// registration is a device), its answer withheld while "withhold-device" is on.
+	mux.HandleFunc("POST /device", func(w http.ResponseWriter, r *http.Request) {
+		session := r.Header.Get("X-Fixture-Session")
+		var body map[string]string
+		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+		p.record(Record{Session: session, Type: "device-register", Ref: body["id"]})
+		p.mu.Lock()
+		p.held["device:"+body["id"]] = true
+		p.mu.Unlock()
+		if !p.hold(r, "withhold-device") {
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"ok": "true"})
+	})
+	// A cleanup's removal (3c-2b) names a kind and the thing's ref, or for a session the login
+	// session that made it: removed as it arrives (recorded "removed"), unless "fail-cleanup" is
+	// on (refused, 500, nothing removed); with "withhold-cleanup" its answer is then withheld.
+	// Something it doesn't hold is absent.
+	mux.HandleFunc("POST /cleanup", func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Kind, Ref, Login string }
+		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+		p.record(Record{Type: "cleanup", ID: body.Kind, Ref: body.Ref, Session: body.Login})
+		if p.on("fail-cleanup") {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		p.mu.Lock()
+		var removed []string
+		switch {
+		case body.Kind == "session" && body.Ref != "":
+			if p.sessions[body.Ref] {
+				removed = append(removed, body.Ref)
+			}
+		case body.Kind == "session" && body.Login != "":
+			for _, sid := range p.madeBy[body.Login] {
+				if p.sessions[sid] {
+					removed = append(removed, sid)
+				}
+			}
+		case body.Kind == "client":
+			if p.held["client:"+body.Login] {
+				removed = append(removed, "client:"+body.Login)
+			}
+		default:
+			if p.held[body.Kind+":"+body.Ref] {
+				removed = append(removed, body.Kind+":"+body.Ref)
+			}
+		}
+		for _, k := range removed {
+			delete(p.sessions, k)
+			delete(p.held, k)
+		}
+		p.mu.Unlock()
+		result := "absent"
+		if len(removed) > 0 {
+			result = "removed"
+			for _, k := range removed {
+				p.record(Record{Type: "removed", ID: body.Kind, Ref: k})
+			}
+		}
+		if !p.hold(r, "withhold-cleanup") {
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"result": result})
+	})
+	// A cleanup's check (3c-2b): a read of whether the provider holds a thing.
+	mux.HandleFunc("POST /check", func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Kind, Ref string }
+		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+		p.record(Record{Type: "check", ID: body.Kind, Ref: body.Ref})
+		p.mu.Lock()
+		present := p.held[body.Kind+":"+body.Ref]
+		p.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]bool{"present": present})
+	})
 	mux.HandleFunc("GET /state", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(p.Records())
 	})
 	return mux
+}
+
+// hold waits while switch name is on; false if the request ended meanwhile (its answer withheld).
+func (p *Provider) hold(r *http.Request, name string) bool {
+	for p.on(name) {
+		select {
+		case <-r.Context().Done():
+			return false
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	return true
+}
+
+// Holds says whether the provider holds a thing: "session:<id>", or "<kind>:<ref>" (tests).
+func (p *Provider) Holds(key string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if sid, ok := strings.CutPrefix(key, "session:"); ok {
+		return p.sessions[sid]
+	}
+	return p.held[key]
 }
 
 // Retry asks a session's connections for a message again, as a recipient's retry receipt does.

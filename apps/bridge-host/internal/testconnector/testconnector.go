@@ -177,6 +177,11 @@ func (n *Network) GetDBMetaTypes() database.MetaTypes {
 // its session), which its remote logout names (3c-2). A pasted session's is empty.
 type LoginMeta struct {
 	Session string `json:"session,omitempty"`
+	// Device is the device registered after the install (3c-2b), and WantsDevice that the
+	// account's login registers one (a connect with none registers again, as Meta's does: the gate
+	// refuses it, as no connect carries a login's permit).
+	Device      string `json:"device,omitempty"`
+	WantsDevice bool   `json:"wantsDevice,omitempty"`
 }
 
 func (n *Network) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
@@ -205,6 +210,9 @@ const (
 	FlowCookies  = "cookies"
 	FlowKeys     = "keys"
 	FlowPIN      = "pin"
+	// FlowDevice is a username login that registers a device after its install (3c-2b), as Meta's
+	// encrypted-chat device.
+	FlowDevice = "device"
 )
 
 func (n *Network) GetLoginFlows() []bridgev2.LoginFlow {
@@ -213,12 +221,13 @@ func (n *Network) GetLoginFlows() []bridgev2.LoginFlow {
 		{Name: "Cookies", Description: "Paste a session cookie", ID: FlowCookies},
 		{Name: "Keys", Description: "Register a key and a secret", ID: FlowKeys},
 		{Name: "PIN", Description: "Unlock with a PIN", ID: FlowPIN},
+		{Name: "Device", Description: "Log in, then register a device", ID: FlowDevice},
 	}
 }
 
 func (n *Network) CreateLogin(ctx context.Context, user *bridgev2.User, flowID string) (bridgev2.LoginProcess, error) {
 	switch flowID {
-	case FlowUsername, FlowCookies, FlowKeys, FlowPIN:
+	case FlowUsername, FlowCookies, FlowKeys, FlowPIN, FlowDevice:
 	default:
 		return nil, fmt.Errorf("test connector: no login flow %q", flowID)
 	}
@@ -316,7 +325,9 @@ func (l *login) register(ctx context.Context, step, kind, username string) error
 		sum := sha256.Sum256([]byte("fixture-key/" + username))
 		id = hex.EncodeToString(sum[:16])
 	}
-	if err := effect.KeepMaterial(ctx, kind, []byte(secret)); err != nil {
+	// The ID a cleanup names and the secret, kept before the step leaves (3c-2b).
+	kept, _ := json.Marshal(keyMaterial{ID: id, Secret: secret})
+	if err := effect.KeepMaterial(ctx, kind, kept); err != nil {
 		l.n.notWritten(ctx, "login-"+step, err)
 		return err
 	}
@@ -389,7 +400,7 @@ func (l *login) SubmitUserInput(ctx context.Context, input map[string]string) (*
 // steps), holding the session named.
 func (l *login) install(ctx context.Context, loginID string, sess effect.InstallSession) (*bridgev2.LoginStep, error) {
 	l.n.stalls.wait(ctx, "before-check-install")
-	meta := &LoginMeta{}
+	meta := &LoginMeta{WantsDevice: l.flow == FlowDevice}
 	if sess.Kind == fingerprint.KindFixtureSession {
 		meta.Session = string(sess.Material)
 	}
@@ -406,6 +417,13 @@ func (l *login) install(ctx context.Context, loginID string, sess effect.Install
 		l.n.notWritten(ctx, "install", err)
 		l.n.call("installRefused")
 		return nil, err
+	}
+	if l.flow == FlowDevice {
+		// A registration after install, under this step's permit (3c-2b). A lost answer leaves the
+		// account installed without its device; its row settles unknown.
+		if err = l.n.registerDevice(ctx, ul); err != nil {
+			l.n.call("deviceRegisterFailed")
+		}
 	}
 	go ul.Client.Connect(ul.Log.WithContext(context.Background()))
 	return &bridgev2.LoginStep{
@@ -467,6 +485,15 @@ func (c *Client) ResolveIdentifier(ctx context.Context, identifier string, creat
 }
 
 func (c *Client) Connect(ctx context.Context) {
+	if meta, _ := c.login.Metadata.(*LoginMeta); meta != nil && meta.WantsDevice && meta.Device == "" && c.n.Provider != nil {
+		// Upstream registers a missing device again on connect; here it has no login's permit, so
+		// the gate refuses it and nothing reaches the provider (3c-2b).
+		go func() {
+			if err := c.n.postDevice(effect.WithAccount(c.n.Bridge.BackgroundCtx, account(c.login)), string(c.login.ID), randomHex(16)); err != nil {
+				c.n.call("deviceReregisterRefused")
+			}
+		}()
+	}
 	if c.wire == nil {
 		c.login.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
 		return
