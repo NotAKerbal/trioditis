@@ -10,6 +10,7 @@ import (
 	"maunium.net/go/mautrix/event"
 
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ids"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/protocol"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/store"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trust"
@@ -202,8 +203,16 @@ func (c *Connector) recordRetake(ctx context.Context, o *owner, out *store.Outgo
 	})
 	if err == nil {
 		c.Notify()
+		c.logSendStatus(out)
 	}
 	return err
+}
+
+// logSendStatus logs a send's new status by its event ID (a hash), with its code: IDs and codes
+// only, never content.
+func (c *Connector) logSendStatus(out *store.Outgoing) {
+	c.Log.Info().Stringer("event_id", ids.OutgoingEventID(out.UserID, out.ClientMessageID)).
+		Str("status", out.Status).Str("code", out.Error).Msg("Send status")
 }
 
 // recordUncrossed settles a submitted send only if it never crossed, with its status event; it
@@ -224,6 +233,7 @@ func (c *Connector) recordUncrossed(ctx context.Context, o *owner, out *store.Ou
 	})
 	if err == nil && settled {
 		c.Notify()
+		c.logSendStatus(out)
 	}
 	return settled, err
 }

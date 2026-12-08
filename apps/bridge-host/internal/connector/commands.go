@@ -323,6 +323,7 @@ func (c *Connector) recordSend(ctx context.Context, o *owner, out *store.Outgoin
 	})
 	if err == nil {
 		c.Notify()
+		c.logSendStatus(out)
 	}
 	return err
 }
