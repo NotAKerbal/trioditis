@@ -235,7 +235,10 @@ func (l *Ledger) Material(ctx context.Context, p *effect.Permit, kind string, se
 }
 
 func (l *Ledger) keep(ctx context.Context, userID, row, kind string, secret []byte) error {
-	cfg := l.config()
+	return keepWith(ctx, l.config(), userID, row, kind, secret)
+}
+
+func keepWith(ctx context.Context, cfg *Config, userID, row, kind string, secret []byte) error {
 	sealed, err := seal.Seal(secret, []seal.PublicKey{cfg.BridgeKey}, materialContext(userID, row, kind))
 	if err != nil {
 		return err
@@ -287,7 +290,12 @@ func (l *Ledger) Begin(ctx context.Context, login *database.UserLogin) (bridgev2
 	}
 	token := new(byte)
 	st.inflight.Store(token, string(login.ID))
+	// The session is this install's from here (the row's ID comes with step 1's answer): a
+	// reconciler running meanwhile leaves its row alone.
+	sessionKey := "session:" + p.LoginSession
+	st.busy.Store(sessionKey, struct{}{})
 	release := func() {
+		st.busy.Delete(sessionKey)
 		st.inflight.Delete(token)
 		unlock()
 	}
@@ -336,7 +344,7 @@ func (i *install) Commit(ctx context.Context) error {
 		return err
 	}
 	if len(i.material) > 0 {
-		return i.l.keep(ctx, i.userID, i.row.ID, SessionMaterial, i.material)
+		return keepWith(ctx, i.cfg, i.userID, i.row.ID, SessionMaterial, i.material)
 	}
 	return nil
 }

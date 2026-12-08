@@ -68,7 +68,9 @@ func (l *Ledger) Reconcile(ctx context.Context, br *bridgev2.Bridge, live func(s
 		}
 	}
 	for _, r := range rows {
-		if _, busy := l.state().busy.Load(r.ID); busy {
+		_, busyRow := l.state().busy.Load(r.ID)
+		_, busySession := l.state().busy.Load("session:" + r.LoginSession)
+		if busyRow || busySession {
 			// Between an install's steps in this process: its own steps finish it.
 			installed[r.ID] = true
 			continue
