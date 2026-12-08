@@ -832,3 +832,44 @@ func TestStep2RollsBackWhenItsLeaseEnds(t *testing.T) {
 		})
 	}
 }
+
+// A disconnect whose settling runs out of its quick retries (the trust service lost just after
+// the provider refused the logout) is settled without a restart once the trust service is back:
+// the reconciler runs for as long as the host does (recheck repair, P1).
+func TestADisconnectsSettlingIsFinishedWithoutARestart(t *testing.T) {
+	shortLedger(t, 300*time.Millisecond)
+	g := startGated(t)
+	ctx := context.Background()
+	rowID, _ := g.host.Store.LedgerRow(ctx, ledgerNet, string(aliceLogin), store.LedgerKindAccount)
+	stalls := g.net.Stalls()
+	stalls.Hold("ledger-before-disconnect-settle")
+	g.prov.Set("fail-logout", true)
+	logout := g.trust.newCommand(g.alice, command.KindDisconnect)
+	logout.Account = g.account
+	g.mustCommand(g.trust.signed(t, g.alice, logout, signedOpts{}))
+	waitUntil(t, "the refused logout", 10*time.Second, func() bool { return stalls.Reached("ledger-before-disconnect-settle") > 0 })
+	g.prov.Set("fail-logout", false)
+	g.trust.down.Store(true)
+	stalls.Release("ledger-before-disconnect-settle")
+	time.Sleep(3 * time.Second) // the settling's quick retries run out
+	if r := g.rowByID(rowID); r.State != trust.LedgerInstalled && r.State != "disconnecting" {
+		t.Fatalf("settled while the trust service was down: %+v", r)
+	}
+	hellos := g.accountHellos(string(aliceLogin))
+	g.trust.down.Store(false)
+	waitUntil(t, "settled without a restart", 10*time.Second, func() bool { return g.rowByID(rowID).State == trust.LedgerUnknown })
+	if r := g.rowByID(rowID); !r.Pending() {
+		t.Fatalf("the refused disconnect's row: %+v", r)
+	}
+	waitUntil(t, "the host row gone", 5*time.Second, func() bool {
+		_, err := g.host.Store.LedgerRow(ctx, ledgerNet, string(aliceLogin), store.LedgerKindAccount)
+		return errors.Is(err, store.ErrNotFound)
+	})
+	if ptr, _, _ := g.trust.ledger.AccountPointer(ctx, ledgerNet, string(aliceLogin)); ptr.Row != "" {
+		t.Fatalf("the pointer: %+v", ptr)
+	}
+	time.Sleep(time.Second)
+	if g.accountHellos(string(aliceLogin)) != hellos {
+		t.Fatal("the disconnected account connected again")
+	}
+}

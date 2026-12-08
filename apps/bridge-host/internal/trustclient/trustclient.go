@@ -197,9 +197,18 @@ func (c *Client) Ledger(ctx context.Context, route string, req trustproto.Ledger
 
 // LedgerRows reads a network's rows in the given states.
 func (c *Client) LedgerRows(ctx context.Context, network string, states ...string) ([]*trustproto.LedgerRow, error) {
+	return c.LedgerRowsFor(ctx, network, "", states...)
+}
+
+// LedgerRowsFor reads one account's rows (by login ID; every account's if empty) in the given
+// states.
+func (c *Client) LedgerRowsFor(ctx context.Context, network, loginID string, states ...string) ([]*trustproto.LedgerRow, error) {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
 	q := url.Values{"network": {network}}
+	if loginID != "" {
+		q.Set("login", loginID)
+	}
 	for _, st := range states {
 		q.Add("state", st)
 	}

@@ -111,6 +111,7 @@ type Host struct {
 	trust         *trustclient.Client
 	fenceDone     chan struct{}
 	stopReconcile context.CancelFunc
+	ledgerCfg     *ledger.Config
 	reconcileDone chan struct{}
 	stopping      atomic.Bool
 }
@@ -132,20 +133,20 @@ func (h *Host) configureLedger() {
 	if st, ok := h.Config.NetworkConnector.(Stalls); ok {
 		cfg.Stall = st.StallAt
 	}
-	ledger.Process().Configure(cfg)
+	h.ledgerCfg = ledger.Process().Configure(cfg)
 }
 
-// reconcile runs the ledger's reconciler; a run that can't finish (the trust service not
-// answering) is run again every ledger.RetryEvery in the background until one does. Until then a
-// disagreeing account still acts for no one: the gate checks both stores at every effect.
+// reconcile runs the ledger's reconciler at start, then every ledger.RetryEvery in the
+// background until the host stops: a run that couldn't finish, or a settling that ran out of its
+// quick retries (a disconnect's, an install's abort), is finished without a restart. Until then a
+// disagreeing account acts for no one: the gate checks both stores at every effect.
 func (h *Host) reconcile(ctx context.Context) {
 	if h.trust == nil || !h.Config.Gated {
 		return
 	}
-	if _, err := ledger.Process().Reconcile(ctx, h.Bridge, h.Connector.LoginLive); err == nil {
-		return
+	if _, err := ledger.Process().Reconcile(ctx, h.Bridge, h.Connector.LoginLive); err != nil {
+		h.Config.Log.Warn().Msg("The ledger's reconciler couldn't finish; it runs again in the background")
 	}
-	h.Config.Log.Warn().Msg("The ledger's reconciler couldn't finish; it runs again in the background")
 	runCtx, cancel := context.WithCancel(h.Bridge.BackgroundCtx)
 	h.stopReconcile, h.reconcileDone = cancel, make(chan struct{})
 	go func() {
@@ -158,8 +159,11 @@ func (h *Host) reconcile(ctx context.Context) {
 				return
 			case <-ticker.C:
 			}
-			if _, err := ledger.Process().Reconcile(runCtx, h.Bridge, h.Connector.LoginLive); err == nil {
-				return
+			if !ledger.Process().Current(h.ledgerCfg) {
+				return // a later host in this process has the ledger
+			}
+			if _, err := ledger.Process().Reconcile(runCtx, h.Bridge, h.Connector.LoginLive); err != nil && runCtx.Err() == nil {
+				h.Config.Log.Warn().Msg("A ledger reconciler run couldn't finish; it runs again")
 			}
 		}
 	}()
@@ -449,11 +453,12 @@ func (h *Host) stop() {
 		h.stopPostStart()
 		<-h.postStart
 	}
-	h.Bridge.StopWithTimeout(10 * time.Second)
+	// The ledger's reconciler uses the database and bridgev2 too: stopped, and waited for, first.
 	if h.stopReconcile != nil {
 		h.stopReconcile()
 		<-h.reconcileDone
 	}
+	h.Bridge.StopWithTimeout(10 * time.Second)
 	if h.cancel != nil {
 		h.cancel()
 		<-h.done

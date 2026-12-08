@@ -271,6 +271,22 @@ func (s *Store) LedgerRows(ctx context.Context, network string, states ...string
 	return s.ledgerRows(ctx, `network=$1 AND state IN (`+strings.Join(marks, ",")+`)`, args...)
 }
 
+// LedgerRowsFor lists one account's rows (by login ID) on a network in the given states (every
+// state if none), in creation order.
+func (s *Store) LedgerRowsFor(ctx context.Context, network, loginID string, states ...string) ([]*LedgerRow, error) {
+	args := []any{network, loginID}
+	where := `network=$1 AND login_id=$2`
+	if len(states) > 0 {
+		marks := make([]string, len(states))
+		for i, st := range states {
+			args = append(args, st)
+			marks[i] = fmt.Sprintf("$%d", i+3)
+		}
+		where += ` AND state IN (` + strings.Join(marks, ",") + `)`
+	}
+	return s.ledgerRows(ctx, where, args...)
+}
+
 // AccountPointer reads an account's pointer, and whether a row is installing for it.
 func (s *Store) AccountPointer(ctx context.Context, network, loginID string) (Pointer, bool, error) {
 	p, err := s.pointer(ctx, network, loginID)

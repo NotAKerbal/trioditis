@@ -34,6 +34,7 @@ import (
 type Trust interface {
 	Ledger(ctx context.Context, route string, req trust.LedgerRequest) (*trust.LedgerRow, error)
 	LedgerRows(ctx context.Context, network string, states ...string) ([]*trust.LedgerRow, error)
+	LedgerRowsFor(ctx context.Context, network, loginID string, states ...string) ([]*trust.LedgerRow, error)
 }
 
 // Config is a host's ledger.
@@ -106,11 +107,17 @@ func Install() {
 	installOnce.Do(func() { bridgev2.SetLoginLedger(process) })
 }
 
-// Configure sets the host's ledger, with nothing in memory from an earlier host.
-func (l *Ledger) Configure(cfg Config) {
+// Configure sets the host's ledger, with nothing in memory from an earlier host, and returns its
+// configuration (Current says whether it is still the process's).
+func (l *Ledger) Configure(cfg Config) *Config {
 	l.st.Store(&state{})
 	l.cfg.Store(&cfg)
+	return &cfg
 }
+
+// Current says cfg is the process's configuration still (no later host has configured the
+// ledger): a host's background work stops once it isn't.
+func (l *Ledger) Current(cfg *Config) bool { return l.cfg.Load() == cfg }
 
 // Wait waits for the background retries of this process's installs (a host's stop, in tests).
 func (l *Ledger) Wait() { l.wg.Wait() }
@@ -521,6 +528,7 @@ func (l *Ledger) Disconnect(ctx context.Context, loginID string, deadline time.T
 	}
 	cfg.stall(ctx, "ledger-before-logout")
 	outcome := logout(ctx)
+	cfg.stall(ctx, "ledger-before-disconnect-settle")
 	req := trust.LedgerRequest{Network: cfg.Network, Row: row, LoginID: loginID}
 	route := "lose"
 	switch outcome {

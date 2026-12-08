@@ -169,7 +169,17 @@ func (s *Service) handleLedgerRows(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	rows, err := s.Store.LedgerRows(r.Context(), network, states...)
+	var rows []*LedgerRow
+	var err error
+	if login := q.Get("login"); login != "" {
+		if !tokenish(login, 256) {
+			refuse(w, http.StatusBadRequest, "bad_request")
+			return
+		}
+		rows, err = s.Store.LedgerRowsFor(r.Context(), network, login, states...)
+	} else {
+		rows, err = s.Store.LedgerRows(r.Context(), network, states...)
+	}
 	if err != nil {
 		s.ledgerRefusal(w, r.URL.Path, err)
 		return
