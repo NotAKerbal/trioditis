@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ledgerapi"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/store"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trust"
 )
@@ -21,23 +22,11 @@ import (
 // account's device pointer), step 2 (the host's `device` row in the same transaction as the
 // account's metadata save) and step 3 (installed, the pointer moved, an earlier device superseded).
 
-// Device is one registration after install.
-type Device struct {
-	// LoginID is the account the device is registered for.
-	LoginID string
-	// Kind and Policy are its ledger entry's; Identity the fingerprint digest of the id the host
-	// made before the step; Material what a cleanup of it needs, kept before the step leaves.
-	Kind, Policy, Identity string
-	Material               []byte
-	// Register is the provider-facing registration, under ctx (the login's permit and the
-	// identity): its every byte passes the gate as the device's login effect.
-	Register func(ctx context.Context) error
-	// Save writes the device's id into the account's metadata, inside step 2's transaction.
-	Save func(ctx context.Context) error
-}
+// Device is one registration after install (ledgerapi's).
+type Device = ledgerapi.Device
 
 // DeviceMaterial is the kind a device's material is kept under.
-const DeviceMaterial = "device"
+const DeviceMaterial = ledgerapi.DeviceMaterial
 
 // RegisterDevice runs a registration after install under ctx's login permit.
 func (l *Ledger) RegisterDevice(ctx context.Context, d Device) error {

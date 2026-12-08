@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ledgerapi"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/seal"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/store"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trust"
@@ -24,34 +25,22 @@ import (
 // the host's material for it, every provider-facing write passing the gate as a cleanup effect on
 // the cleanup's own lease; and the row settles by the provider's word, for that command.
 
-// Outcome is what one entry's removal or check came to.
-type Outcome string
-
-const (
-	// Removed: the provider confirmed it removed the thing.
-	Removed Outcome = "removed"
-	// Absent: the provider (a removal's answer or a check's read) says it isn't there.
-	Absent Outcome = "absent"
-	// Left: anything else (no answer, a refusal, a best-effort removal the provider doesn't
-	// confirm, a manual entry, material a restore lost): the entry stays for a retry or the
-	// person.
-	Left Outcome = "left"
+// The connector-facing types are ledgerapi's (a leaf package, so a network's census reaches
+// nothing of the ledger's own).
+type (
+	Outcome  = ledgerapi.Outcome
+	Material = ledgerapi.Material
+	Remover  = ledgerapi.Remover
 )
 
-// Material is a row's kept material of a kind, opened (ErrNoMaterial when the host has none: a
-// restore lost it, or the step kept none).
-type Material func(kind string) ([]byte, error)
+const (
+	Removed = ledgerapi.Removed
+	Absent  = ledgerapi.Absent
+	Left    = ledgerapi.Left
+)
 
 // ErrNoMaterial is a row with no material of the kind asked for.
-var ErrNoMaterial = errors.New("ledger: no material of that kind for the row")
-
-// Remover is a network connector's cleanup: one pending entry's automatic removal or check, by
-// the entry's policy, from the row's stored identifiers and the host's material for it, under ctx
-// (the cleanup's permit, its every provider-facing write gated as a cleanup effect). It never
-// reads anything a command carried.
-type Remover interface {
-	RemoveEntry(ctx context.Context, row *trust.LedgerRow, entry trust.LedgerEntry, material Material) Outcome
-}
+var ErrNoMaterial = ledgerapi.ErrNoMaterial
 
 // RowChecks is the trust service's uncached row read (trustclient.Client).
 type RowChecks interface {

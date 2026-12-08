@@ -24,6 +24,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/database"
 
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ledgerapi"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/seal"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/store"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trust"
@@ -118,7 +119,10 @@ var installOnce sync.Once
 // Install sets bridgev2's login ledger to the process's, once (the host calls it beside
 // effect.Install, before any connector loads).
 func Install() {
-	installOnce.Do(func() { bridgev2.SetLoginLedger(process) })
+	installOnce.Do(func() {
+		bridgev2.SetLoginLedger(process)
+		ledgerapi.SetDevices(process)
+	})
 }
 
 // Configure sets the host's ledger, with nothing in memory from an earlier host, and returns its
@@ -440,7 +444,7 @@ type install struct {
 }
 
 // SessionMaterial is the kind an install's own session is kept under.
-const SessionMaterial = "session"
+const SessionMaterial = ledgerapi.SessionMaterial
 
 // Commit is the host's half of step 2, inside the transaction that writes user_login: the host
 // row names the install's row only if it still names the base; the session's material is kept
