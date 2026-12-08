@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"regexp"
 	"strings"
@@ -42,6 +43,10 @@ type Grant struct {
 
 // ErrGrant is a grant refused, for any reason: the reason is never told the caller.
 var ErrGrant = errors.New("trust: grant refused")
+
+// ErrGrantExpired is a grant that is Core's and right in every way but its time: past its exp
+// (with the skew), or issued ahead of it. It is ErrGrant too; a bridge host logs it apart.
+var ErrGrantExpired = fmt.Errorf("%w: out of its time", ErrGrant)
 
 var (
 	jtiForm = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
@@ -153,8 +158,11 @@ func VerifyGrant(s *State, token, op, ctx string, now time.Time) (*Grant, error)
 	if op == OpAmbient {
 		ttl = AmbientTTL
 	}
-	if !iatOK || !expOK || exp <= iat || exp-iat > ttl || iat > unix+Skew || exp+Skew < unix {
+	if !iatOK || !expOK || exp <= iat || exp-iat > ttl {
 		return nil, ErrGrant
+	}
+	if iat > unix+Skew || exp+Skew < unix {
+		return nil, ErrGrantExpired
 	}
 	return &Grant{Iss: iss, Sub: sub, Jti: jti, Iat: iat, Exp: exp, Rep: rep}, nil
 }

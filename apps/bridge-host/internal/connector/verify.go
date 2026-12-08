@@ -187,7 +187,9 @@ func (c *Connector) submitSigned(ctx context.Context, relayed *protocol.Command)
 	}
 	now := c.now()
 	grant, err := trust.VerifyGrant(state, body.Grant, op, want, now)
-	if err != nil {
+	if errors.Is(err, trust.ErrGrantExpired) {
+		return refusal(ctx, http.StatusForbidden, protocol.ErrExpired, "expired")
+	} else if err != nil {
 		return refusal(ctx, http.StatusForbidden, protocol.ErrInvalidCommand, "grant")
 	}
 	switch {
