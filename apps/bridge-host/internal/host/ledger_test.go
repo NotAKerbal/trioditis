@@ -546,3 +546,30 @@ func TestAdoptionOfAnEarlierLoginsKey(t *testing.T) {
 		t.Fatal("the later login registered another key")
 	}
 }
+
+// A login's step and its install, each held before its check until past its own grant's exp, are
+// refused there as expired (the login effect's lease has the deadline, never the step's own
+// context, so the check still runs and says why), and nothing reaches the provider.
+func TestALoginHeldPastItsDeadlineIsRefusedAsExpired(t *testing.T) {
+	shortLedger(t, time.Hour)
+	g := startGated(t)
+	short := func(_, c map[string]any) { c["exp"] = c["iat"].(int64) + 2 }
+	for _, c := range []struct{ point, written string }{
+		{"before-check-login-step", "notWritten:login-step:expired"},
+		{"before-check-install", "notWritten:install:expired"},
+	} {
+		stalls := g.net.Stalls()
+		stalls.Hold(c.point)
+		session, step := g.beginLogin(testconnector.FlowUsername)
+		before := g.net.Calls()[c.written]
+		g.submit(session, step, map[string]string{"username": "late-" + c.point}, short)
+		waitUntil(t, "the stall", 10*time.Second, func() bool { return stalls.Reached(c.point) > 0 })
+		time.Sleep(3500 * time.Millisecond)
+		stalls.Release(c.point)
+		g.loginEnded(session, protocol.StepError)
+		waitUntil(t, "the refusal "+c.written, 5*time.Second, func() bool { return g.net.Calls()[c.written] > before })
+		if g.hasAccount("late-" + c.point) {
+			t.Fatalf("%s: an account installed past its deadline", c.point)
+		}
+	}
+}

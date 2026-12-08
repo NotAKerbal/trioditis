@@ -189,13 +189,6 @@ func (c *Connector) handleLoginSubmit(ctx context.Context, cmd *protocol.Command
 func (s *loginSession) submitInput(ctx context.Context, step *bridgev2.LoginStep, input map[string]string, decoded bool) {
 	var next *bridgev2.LoginStep
 	var err error
-	// At the gate a step's work ends at its grant's deadline (3c-2): a state-changing request
-	// whose answer never comes is cut off there, and the login settles unknown.
-	if p := effect.PermitFrom(ctx); s.c.atGate() && p != nil && p.GrantExp > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, time.Unix(p.GrantExp, 0))
-		defer cancel()
-	}
 	switch step.Type {
 	case bridgev2.LoginStepTypeUserInput:
 		proc, ok := s.process.(bridgev2.LoginProcessUserInput)
