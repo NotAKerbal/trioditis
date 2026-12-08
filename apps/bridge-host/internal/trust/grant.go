@@ -35,7 +35,11 @@ type Grant struct {
 // ErrGrant is a grant refused, for any reason: the reason is never told the caller.
 var ErrGrant = errors.New("trust: grant refused")
 
-var jtiForm = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
+var (
+	jtiForm = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
+	// sidForm is Core's `sid`: the sign-in's id under HMAC-SHA-256, cut to 22 base64url characters.
+	sidForm = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
+)
 
 func decode(s string) ([]byte, error) {
 	if strings.ContainsAny(s, "=+/") {
@@ -44,7 +48,13 @@ func decode(s string) ([]byte, error) {
 	return base64.RawURLEncoding.DecodeString(s)
 }
 
+// number reads a whole JSON number. json.Number also takes a string holding one ("3"), which
+// isn't a numeric claim, so anything but a bare number is refused first.
 func number(raw json.RawMessage) (int64, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || (raw[0] != '-' && (raw[0] < '0' || raw[0] > '9')) {
+		return 0, false
+	}
 	var n json.Number
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -67,8 +77,10 @@ func text(raw json.RawMessage) (string, bool) {
 // the bridge audience: Core's bridge key by `kid` and the ES256 signature over it; the bridge
 // `typ`; one audience, the bridge's, as a single string; this deployment's issuer; numeric
 // `iat` and `exp`, `exp - iat` at most 60 s, an `iat` at most 5 s ahead and an `exp` at most
-// 5 s behind; a subject; `op` and `ctx` equal to the request's; `rep` the current one; and a
-// typed `jti`, which the caller redeems in its write.
+// 5 s behind; a subject; a typed `sid` and a whole, nonnegative `gen`; `op` and `ctx` equal to
+// the request's; `rep` the current one; and a typed `jti`, which the caller redeems in its write.
+// `sid` and `gen` aren't compared with anything here (3a holds no lease to compare them with;
+// Core checked both when it issued the grant), but a grant without them isn't one of Core's.
 func VerifyGrant(s *State, token, op, ctx string, now time.Time) (*Grant, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 || len(token) > 4096 {
@@ -117,6 +129,11 @@ func VerifyGrant(s *State, token, op, ctx string, now time.Time) (*Grant, error)
 	iat, iatOK := number(claims["iat"])
 	exp, expOK := number(claims["exp"])
 	rep, repOK := number(claims["rep"])
+	sid, _ := text(claims["sid"])
+	gen, genOK := number(claims["gen"])
+	if !sidForm.MatchString(sid) || !genOK || gen < 0 {
+		return nil, ErrGrant
+	}
 	if iss != s.Iss || !audOK || aud != GrantAud || sub == "" || len(sub) > 128 || !jtiForm.MatchString(jti) {
 		return nil, ErrGrant
 	}

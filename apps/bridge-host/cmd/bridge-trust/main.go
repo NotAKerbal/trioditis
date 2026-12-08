@@ -9,7 +9,8 @@
 //	TRUST_DATA_DIR    the trust storage (the binding store), default /data
 //	TRUST_FILES_DIR   the deployment's trust files (trust.json, marker.json), default /trust
 //	TRUST_BIND_ADDR   the bind listener, on the network only the edge and this service join
-//	                  (a name resolves to this container's address on that network)
+//	                  (a name resolves to this container's address on that network; it must be
+//	                  one unicast address, on an interface TRUST_HOSTS_ADDR isn't on)
 //	TRUST_HOSTS_ADDR  the host-read listener, on the network only this service and the bridge
 //	                  hosts join
 //	BRIDGE_SIGNING_PRIVATE_KEY / BRIDGE_SIGNING_PUBLIC_KEY
@@ -24,6 +25,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"strconv"
@@ -103,6 +105,10 @@ func run(log zerolog.Logger, args []string) error {
 	bindAddr, hostsAddr := os.Getenv("TRUST_BIND_ADDR"), os.Getenv("TRUST_HOSTS_ADDR")
 	if bindAddr == "" || hostsAddr == "" {
 		return errors.New("TRUST_BIND_ADDR and TRUST_HOSTS_ADDR are required, each on its own network")
+	}
+	bindAddr, hostsAddr, err = trust.ListenAddrs(bindAddr, hostsAddr, net.LookupIP, trust.InterfaceOf)
+	if err != nil {
+		return err
 	}
 	store, err := trust.Open(dataDir, log.With().Str("db_section", "trust").Logger())
 	if err != nil {

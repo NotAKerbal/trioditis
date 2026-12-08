@@ -110,7 +110,7 @@ func sign(key *ecdsa.PrivateKey, header, claims map[string]any) string {
 func (f *fixture) grant(sub, op, ctx string, change func(h, c map[string]any)) string {
 	f.counter++
 	h := map[string]any{"alg": "ES256", "kid": f.kid, "typ": GrantTyp}
-	c := map[string]any{"iss": iss, "aud": GrantAud, "sub": sub, "sid": "sid-0000000000000000000", "gen": 0, "rep": 3,
+	c := map[string]any{"iss": iss, "aud": GrantAud, "sub": sub, "sid": "sid-000000000000000000", "gen": 0, "rep": 3,
 		"op": op, "ctx": ctx, "iat": f.now.Unix(), "exp": f.now.Unix() + 60, "jti": fmt.Sprintf("jti-%016d", f.counter)}
 	if change != nil {
 		change(h, c)
@@ -209,11 +209,20 @@ func TestGrantRefusals(t *testing.T) {
 		"another iss":       f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { c["iss"] = "https://other.example.test" }),
 		"a stale rep":       f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { c["rep"] = 2 }),
 		"no rep":            f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { c["rep"] = nil }),
+		"a string rep":      f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { c["rep"] = "3" }),
+		"a string exp":      f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { c["exp"] = fmt.Sprint(f.now.Unix() + 60) }),
 		"expired":           f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { c["iat"] = f.now.Unix() - 70; c["exp"] = f.now.Unix() - 10 }),
 		"long-lived":        f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { c["exp"] = f.now.Unix() + 120 }),
 		"iat ahead":         f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { c["iat"] = f.now.Unix() + 30; c["exp"] = f.now.Unix() + 60 }),
 		"no iat":            f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { c["iat"] = nil }),
 		"no jti":            f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { c["jti"] = nil }),
+		"no sid":            f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { c["sid"] = nil }),
+		"a short sid":       f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { c["sid"] = "sid-short" }),
+		"a numeric sid":     f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { c["sid"] = 1234567890 }),
+		"no gen":            f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { c["gen"] = nil }),
+		"a negative gen":    f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { c["gen"] = -1 }),
+		"a fractional gen":  f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { c["gen"] = 1.5 }),
+		"a string gen":      f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { c["gen"] = "0" }),
 		"an unknown kid":    f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { h["kid"] = "other" }),
 		"alg none":          f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { h["alg"] = "none" }),
 		"crit":              f.grant(p.sub, "bind", ctx, func(h, c map[string]any) { h["crit"] = []string{"x"} }),
@@ -348,6 +357,32 @@ func TestTrustFiles(t *testing.T) {
 	}
 	if status, out := f.bind(newPerson("person-a", "user-a")); status != 503 {
 		t.Fatalf("a private key in the trust file: %d %v", status, out)
+	}
+	// A member named twice refuses the file too, wherever it is: an earlier `keys` with a
+	// private key and a later public one, or a key with `x` (or `d`) twice.
+	public, _ := json.Marshal(jwk(&f.core.PublicKey, f.kid, nil))
+	private, _ := json.Marshal(jwk(&f.core.PublicKey, f.kid, map[string]string{"d": "AAAA"}))
+	inner := strings.TrimSuffix(string(public), "}")
+	for name, body := range map[string]string{
+		"keys twice": `{"format":1,"iss":"` + iss + `","keys":[` + string(private) + `],"rep":3,"bridgeEpoch":1,"keys":[` + string(public) + `]}`,
+		"rep twice":  `{"format":1,"iss":"` + iss + `","keys":[` + string(public) + `],"rep":3,"bridgeEpoch":1,"rep":3}`,
+		"x twice":    `{"format":1,"iss":"` + iss + `","keys":[` + inner + `,"x":"` + b64.EncodeToString(make([]byte, 32)) + `"}],"rep":3,"bridgeEpoch":1}`,
+		"d twice":    `{"format":1,"iss":"` + iss + `","keys":[` + inner + `,"d":"AAAA","d":"AAAA"}],"rep":3,"bridgeEpoch":1}`,
+	} {
+		if err := os.WriteFile(filepath.Join(f.files, TrustFile), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Read(f.files); err == nil {
+			t.Errorf("%s: read", name)
+		}
+	}
+	// The same members once each, in that shape, is a good file.
+	good := `{"format":1,"iss":"` + iss + `","keys":[` + string(public) + `],"rep":3,"bridgeEpoch":1}`
+	if err := os.WriteFile(filepath.Join(f.files, TrustFile), []byte(good), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Read(f.files); err != nil {
+		t.Fatalf("a good file: %v", err)
 	}
 	// The rep moves with the file, at once.
 	f.writeTrust(4, jwk(&f.core.PublicKey, f.kid, nil))

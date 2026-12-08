@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -72,7 +73,13 @@ var (
 // anything else) refuses the whole file.
 var publicMembers = map[string]bool{"kty": true, "crv": true, "x": true, "y": true, "kid": true, "alg": true, "use": true}
 
+// strict decodes one JSON value into out: no unknown members, nothing after it, and no member
+// named twice in any object at any depth (encoding/json would keep the last one silently, so a
+// file could carry a private key in an earlier copy of a member that's checked only as read).
 func strict(data []byte, out any) error {
+	if err := noDuplicates(data); err != nil {
+		return err
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(out); err != nil {
@@ -82,6 +89,56 @@ func strict(data []byte, out any) error {
 		return errors.New("trailing data")
 	}
 	return nil
+}
+
+// noDuplicates refuses JSON with a member named twice in one object, at any depth.
+func noDuplicates(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	// One frame per open object or array: an object's names so far, and whether its next
+	// token is a name; an array's frame has no names.
+	type frame struct {
+		names  map[string]bool
+		atName bool
+	}
+	var stack []*frame
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var top *frame
+		if len(stack) > 0 {
+			top = stack[len(stack)-1]
+		}
+		if top != nil && top.names != nil && top.atName {
+			if name, ok := tok.(string); ok {
+				if top.names[name] {
+					return fmt.Errorf("the member %q is named twice", name)
+				}
+				top.names[name] = true
+				top.atName = false
+				continue
+			}
+		}
+		switch tok {
+		case json.Delim('{'):
+			stack = append(stack, &frame{names: map[string]bool{}, atName: true})
+			continue
+		case json.Delim('['):
+			stack = append(stack, &frame{})
+			continue
+		case json.Delim('}'), json.Delim(']'):
+			stack = stack[:len(stack)-1]
+		}
+		// A value ended: an enclosing object's next token is a name again.
+		if len(stack) > 0 && stack[len(stack)-1].names != nil {
+			stack[len(stack)-1].atName = true
+		}
+	}
 }
 
 // ParseKey reads one of Core's public bridge keys: a P-256 ES256 signing JWK with public

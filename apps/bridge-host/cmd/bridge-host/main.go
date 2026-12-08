@@ -125,8 +125,8 @@ func main() {
 	// binding comes from the trust service and nothing else, so a host told it is in core mode
 	// without one refuses to start rather than seal to keys the gateway names.
 	cfg.TrustURL = os.Getenv("TRIODITIS_TRUST_URL")
-	if os.Getenv("TRIODITIS_IDENTITY") == "core" && cfg.TrustURL == "" && !*devKeys {
-		log.Fatal().Msg("TRIODITIS_IDENTITY is core, so TRIODITIS_TRUST_URL (the trust service's host listener) is required")
+	if err := coreMode(os.Getenv("TRIODITIS_IDENTITY"), cfg.TrustURL, *devKeys); err != nil {
+		log.Fatal().Err(err).Msg("Refusing to start")
 	}
 	cfg.HoldCommands = spec.HoldCommands
 	cfg.CommandAddr = "http://" + cfg.ListenAddr
@@ -403,4 +403,25 @@ func (lr *lineReader) next(ctx context.Context) (string, error) {
 		}
 		return line, nil
 	}
+}
+
+// coreMode is what a host in core mode needs before it starts: the trust service's host
+// listener as an http(s) URL with a host, and never --dev-keys, which would seal to a key kept
+// on this machine and leave every command unchecked against a binding.
+func coreMode(identity, trustURL string, devKeys bool) error {
+	if identity != "core" {
+		return nil
+	}
+	if devKeys {
+		return errors.New("TRIODITIS_IDENTITY is core, so --dev-keys can't be used: a person's keys come from their binding only")
+	}
+	if trustURL == "" {
+		return errors.New("TRIODITIS_IDENTITY is core, so TRIODITIS_TRUST_URL (the trust service's host listener) is required")
+	}
+	u, err := url.Parse(trustURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
+		u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("TRIODITIS_TRUST_URL isn't an http(s) URL with a host")
+	}
+	return nil
 }

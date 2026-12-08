@@ -156,3 +156,46 @@ func TestNetworkBackfillDelayReachesBridgev2(t *testing.T) {
 		t.Errorf("the host default is already %d, so this test proves nothing", def)
 	}
 }
+
+func TestCoreMode(t *testing.T) {
+	for name, c := range map[string]struct {
+		identity, url string
+		devKeys, ok   bool
+	}{
+		"not core":                    {"", "", true, true},
+		"core with a trust URL":       {"core", "http://bridge-trust-hosts:8621", false, true},
+		"core with https":             {"core", "https://trust.internal:8621", false, true},
+		"core without a trust URL":    {"core", "", false, false},
+		"core with --dev-keys":        {"core", "http://bridge-trust-hosts:8621", true, false},
+		"core, --dev-keys and no URL": {"core", "", true, false},
+		"core with no scheme":         {"core", "bridge-trust-hosts:8621", false, false},
+		"core with another scheme":    {"core", "ftp://bridge-trust-hosts:8621", false, false},
+		"core with no host":           {"core", "http://", false, false},
+		"core with a user":            {"core", "http://u:p@bridge-trust-hosts:8621", false, false},
+	} {
+		if err := coreMode(c.identity, c.url, c.devKeys); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A host told it's in core mode with --dev-keys refuses to start, even with a trust URL: it
+// would seal to keys kept on this machine and check no command against a binding.
+func TestCoreModeRefusesDevKeysAtStartup(t *testing.T) {
+	for name, extra := range map[string][]string{
+		"no trust URL":     {"TRIODITIS_IDENTITY=core"},
+		"with a trust URL": {"TRIODITIS_IDENTITY=core", "TRIODITIS_TRUST_URL=http://127.0.0.1:1"},
+	} {
+		cmd := exec.Command(os.Args[0])
+		cmd.Env = append(childEnv(t), extra...)
+		out, err := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() == 0 {
+			t.Errorf("%s: started (%v): %s", name, err, out)
+			continue
+		}
+		if !strings.Contains(string(out), "--dev-keys can't be used") {
+			t.Errorf("%s: refused for another reason: %s", name, out)
+		}
+	}
+}
