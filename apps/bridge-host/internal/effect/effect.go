@@ -130,11 +130,12 @@ type Account struct {
 	LoginID string
 }
 
-// Redelivery names a send asked for again (a retry receipt): it passes only if that send's
-// crossing record exists.
+// Redelivery names a send asked for again (a retry receipt): it passes only if that attempt's
+// crossing record exists (the command that crossed it).
 type Redelivery struct {
-	UserID string
-	SendID string
+	UserID    string
+	SendID    string
+	CommandID string
 }
 
 type ctxKey int

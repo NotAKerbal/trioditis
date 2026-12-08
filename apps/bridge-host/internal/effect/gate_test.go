@@ -56,7 +56,7 @@ func (c *fakeCrossings) Cross(ctx context.Context, p *Permit) error {
 	return nil
 }
 
-func (c *fakeCrossings) Crossed(ctx context.Context, userID, sendID string) (bool, error) {
+func (c *fakeCrossings) Crossed(ctx context.Context, userID, sendID, commandID string) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.crossed[userID+"/"+sendID], nil
@@ -219,7 +219,7 @@ func TestASendCrossesBeforeItsFirstEffect(t *testing.T) {
 	}
 	// A redelivery passes only for a send that crossed.
 	redeliver := Declare("fixture/redeliver", ClassRedelivery)
-	ok := WithRedelivery(context.Background(), Redelivery{UserID: "u1", SendID: "s1"})
+	ok := WithRedelivery(context.Background(), Redelivery{UserID: "u1", SendID: "s1", CommandID: "c1"})
 	if _, lease, err = g.Check(ok, redeliver, frameAt); err != nil {
 		t.Fatal(err)
 	}

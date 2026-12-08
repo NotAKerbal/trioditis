@@ -325,7 +325,7 @@ func TestAnUploadStalledMidBodyIsRevoked(t *testing.T) {
 	if res.Revoked != 1 || err == nil {
 		t.Fatalf("result %+v err %v", res, err)
 	}
-	crossed, _ := cross.Crossed(context.Background(), "u1", "s-upload")
+	crossed, _ := cross.Crossed(context.Background(), "u1", "s-upload", "c1")
 	if !crossed {
 		t.Fatal("the upload ran without its send's crossing record")
 	}

@@ -52,6 +52,8 @@ type fakeTrust struct {
 	// rep and bridgeEpoch are what the files say; served* what the listener says, normally the same.
 	rep, bridgeEpoch             int64
 	servedRep, servedBridgeEpoch int64
+	// fenced is the trust service's fence for every network (3c).
+	fenced atomic.Bool
 }
 
 func newFakeTrust(t *testing.T) *fakeTrust {
@@ -74,7 +76,8 @@ func newFakeTrust(t *testing.T) *fakeTrust {
 		var b trustproto.HostBinding
 		if ok {
 			b = trustproto.HostBinding{Iss: coreIss, Sub: p.sub, UserID: p.userID, IK: p.ik.Public.String(), SK: p.skPublic(),
-				KV: p.kv, PinEpoch: p.pin, Rep: f.servedRep, BridgeEpoch: f.servedBridgeEpoch}
+				KV: p.kv, PinEpoch: p.pin, Rep: f.servedRep, BridgeEpoch: f.servedBridgeEpoch,
+				Fenced: r.URL.Query().Get("network") != "" && f.fenced.Load()}
 		}
 		f.lock.Unlock()
 		if !ok {
@@ -82,6 +85,13 @@ func newFakeTrust(t *testing.T) *fakeTrust {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(b)
+	})
+	mux.HandleFunc("GET /v1/fence", func(w http.ResponseWriter, r *http.Request) {
+		if f.down.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"network": r.URL.Query().Get("network"), "fenced": f.fenced.Load()})
 	})
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)

@@ -907,6 +907,17 @@ func (s *Store) Crossed(ctx context.Context, userID, clientMessageID string) (bo
 	return crossed, err
 }
 
+// CrossedBy says whether a send's crossing record is set by this attempt (its command).
+func (s *Store) CrossedBy(ctx context.Context, userID, clientMessageID, commandID string) (bool, error) {
+	var crossed bool
+	err := s.DB.QueryRow(ctx, `SELECT crossed FROM trioditis_outgoing WHERE user_id=$1 AND client_message_id=$2 AND command_id=$3`,
+		userID, clientMessageID, commandID).Scan(&crossed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return crossed, err
+}
+
 // SettleUncrossed sets a submitted send's status only if it never crossed: a send that may
 // have reached the provider is never settled as if it hadn't. It returns false when the record
 // says it crossed (or it isn't submitted).

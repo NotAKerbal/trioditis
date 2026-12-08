@@ -126,8 +126,8 @@ func (x crossings) Cross(ctx context.Context, p *effect.Permit) error {
 	return err
 }
 
-func (x crossings) Crossed(ctx context.Context, userID, sendID string) (bool, error) {
-	return x.c.Store.Crossed(ctx, userID, sendID)
+func (x crossings) Crossed(ctx context.Context, userID, sendID, commandID string) (bool, error) {
+	return x.c.Store.CrossedBy(ctx, userID, sendID, commandID)
 }
 
 // GateConfig is the host's policy for the process's gate.

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/status"
 
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
@@ -416,7 +417,7 @@ func (w *wire) redeliver(ctx context.Context, msgID string) {
 		w.n.call("redeliverUnknown")
 		return
 	}
-	ctx = effect.WithRedelivery(ctx, effect.Redelivery{UserID: sent.userID, SendID: sent.sendID})
+	ctx = effect.WithRedelivery(ctx, effect.Redelivery{UserID: sent.userID, SendID: sent.sendID, CommandID: sent.commandID})
 	if _, err := w.act(ctx, siteRedeliver, map[string]any{"t": "redeliver", "id": msgID}); err != nil {
 		w.n.call("redeliverRefused")
 		return
@@ -528,4 +529,30 @@ func (c *Client) submitQueued(ctx context.Context, point string, site effect.Sit
 		return nil
 	}
 	return c.wire.enqueue(ctx, site, frame)
+}
+
+// Connected says whether a login's socket to the provider is up.
+func (n *Network) Connected(loginID networkid.UserLoginID) bool {
+	ul := n.Bridge.GetCachedUserLoginByID(loginID)
+	if ul == nil {
+		return false
+	}
+	c, ok := ul.Client.(*Client)
+	if !ok || c.wire == nil {
+		return false
+	}
+	conn, _ := c.wire.current()
+	return conn != nil
+}
+
+// MessageFor is the message ID the connector gave a send, by its sendId.
+func (n *Network) MessageFor(sendID string) string {
+	n.lock.Lock()
+	defer n.lock.Unlock()
+	for msgID, by := range n.sends {
+		if by.sendID == sendID {
+			return msgID
+		}
+	}
+	return ""
 }

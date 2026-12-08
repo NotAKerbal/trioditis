@@ -92,7 +92,7 @@ type Network struct {
 	http     *http.Client
 }
 
-type sentBy struct{ userID, sendID string }
+type sentBy struct{ userID, sendID, commandID string }
 
 var (
 	_ bridgev2.NetworkConnector = (*Network)(nil)
@@ -508,7 +508,7 @@ func (c *Client) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMe
 	msgID := networkid.MessageID(fmt.Sprintf("sent-%d", c.n.counter.Add(1)))
 	if p := effect.Resolve(ctx); p != nil && p.SendID != "" {
 		c.n.lock.Lock()
-		c.n.sends[string(msgID)] = sentBy{userID: p.UserID, sendID: p.SendID}
+		c.n.sends[string(msgID)] = sentBy{userID: p.UserID, sendID: p.SendID, commandID: p.CommandID}
 		c.n.lock.Unlock()
 	}
 	if msg.Content.URL != "" {

@@ -39,7 +39,7 @@ type Authority interface {
 // record can't be written (another attempt owns it, or it was settled meanwhile) is refused.
 type Crossings interface {
 	Cross(ctx context.Context, p *Permit) error
-	Crossed(ctx context.Context, userID, sendID string) (bool, error)
+	Crossed(ctx context.Context, userID, sendID, commandID string) (bool, error)
 }
 
 // Config is a host's policy. With no Authority the gate is in legacy mode (a host not in core
@@ -168,7 +168,7 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 		if !ok || cfg.Crossings == nil {
 			return ctx, nil, g.refuse(site, CodeNotCrossed)
 		}
-		crossed, err := cfg.Crossings.Crossed(ctx, r.UserID, r.SendID)
+		crossed, err := cfg.Crossings.Crossed(ctx, r.UserID, r.SendID, r.CommandID)
 		if err != nil || !crossed {
 			return ctx, nil, g.refuse(site, CodeNotCrossed)
 		}
