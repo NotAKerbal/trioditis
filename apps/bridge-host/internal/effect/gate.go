@@ -154,6 +154,11 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 		// A shared writer always says which it is; a call without one isn't through it.
 		return ctx, nil, g.refuse(site, CodeSite)
 	}
+	if len(entry.Roles) > 0 && at.Role == "" {
+		// Likewise the connection: a site kept to some roles is refused where none is named
+		// (review repair).
+		return ctx, nil, g.refuse(site, CodeSite)
+	}
 	cfg := g.config()
 
 	// Whom it acts for, and under what.

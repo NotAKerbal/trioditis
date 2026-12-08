@@ -99,6 +99,8 @@ func TestSitesAreCheckedAgainstTheRegistry(t *testing.T) {
 		"another writer":          {testSend, queueAt},
 		"another connection role": {testSend, At{Writer: WriterFixtureFrame, Role: RoleLogin}},
 		"no writer named":         {testSend, At{}},
+		"no role named":           {testSend, At{Writer: WriterFixtureFrame}},
+		"a dial with no role":     {Declare("fixture/dial", ClassRead), At{Writer: WriterFixtureDial}},
 	}
 	for name, c := range cases {
 		if _, _, err := g.Check(ctx, c.site, c.at); CodeOf(err) != CodeSite {
