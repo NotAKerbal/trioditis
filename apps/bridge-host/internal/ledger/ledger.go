@@ -423,8 +423,8 @@ type noInstall struct{}
 func (noInstall) Commit(context.Context) error                 { return nil }
 func (noInstall) Written(context.Context) error                { return nil }
 func (noInstall) RetryCommit(context.Context, int, error) bool { return false }
-func (noInstall) Finish(context.Context)       {}
-func (noInstall) Abort(context.Context)        {}
+func (noInstall) Finish(context.Context)                       {}
+func (noInstall) Abort(context.Context)                        {}
 
 type install struct {
 	l        *Ledger
