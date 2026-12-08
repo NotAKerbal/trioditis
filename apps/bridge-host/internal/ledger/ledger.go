@@ -356,11 +356,18 @@ func (h *held) Begin(leaseCtx context.Context) (bridgev2.LedgerInstall, error) {
 		cfg.Log.Info().Str("command_id", p.CommandID).Msg("An install's lease ended before its first step; nothing written")
 		return nil, errLeaseEnded
 	}
-	row, err := h.l.write(context.WithoutCancel(leaseCtx), "install-begin", trust.LedgerRequest{UserID: p.UserID, Network: cfg.Network,
+	// Step 1's request runs on the lease's context, so a fence's revocation cuts it (and its
+	// retries) off at once. Cut off mid-request it may have landed: the row is then installing
+	// with no host row naming it, and the reconciler settles it as an install that never committed.
+	row, err := h.l.write(leaseCtx, "install-begin", trust.LedgerRequest{UserID: p.UserID, Network: cfg.Network,
 		Session: p.LoginSession, CommandID: p.CommandID, Deadline: deadlineOf(p), LoginID: h.loginID, Origin: sess.Origin,
 		Installed: &trust.EntrySpec{Kind: sess.Kind, Step: "install", Policy: sess.Policy, Identity: sess.Identity}})
 	if err != nil {
 		h.release()
+		if leaseCtx.Err() != nil {
+			cfg.Log.Info().Str("command_id", p.CommandID).Msg("An install's lease ended during its first step; the reconciler settles it")
+			return nil, errLeaseEnded
+		}
 		cfg.Log.Warn().Str("code", trust.LedgerCode(err)).Str("command_id", p.CommandID).Msg("An install's first step was refused")
 		return nil, fmt.Errorf("ledger: step 1: %w", err)
 	}
@@ -371,8 +378,8 @@ func (h *held) Begin(leaseCtx context.Context) (bridgev2.LedgerInstall, error) {
 		release: h.release, leaseCtx: leaseCtx}
 	cfg.stall(leaseCtx, "ledger-after-begin")
 	if leaseCtx.Err() != nil {
-		inst.Abort(context.WithoutCancel(leaseCtx))
-		return nil, errLeaseEnded
+		// Aborted by the caller once its lease has ended.
+		return inst, errLeaseEnded
 	}
 	return inst, nil
 }

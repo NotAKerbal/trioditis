@@ -30,7 +30,9 @@ type LoginLedger interface {
 // LedgerLock is an install's locks, held until it finishes or aborts.
 type LedgerLock interface {
 	// Begin is step 1, under ctx, the install lease's context: refused if that context has ended
-	// (the grant's deadline, a fence's revocation). On an error it releases the locks.
+	// (the grant's deadline, a fence's revocation). On an error with no install it has released
+	// the locks; with one (step 1 landed, then the lease ended), the caller aborts it once its
+	// lease has ended.
 	Begin(ctx context.Context) (LedgerInstall, error)
 	// Release gives the locks up without beginning (the gate refused the install).
 	Release()

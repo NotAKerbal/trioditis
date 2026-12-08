@@ -217,10 +217,19 @@ func (user *User) NewLogin(ctx context.Context, data *database.UserLogin, params
 	defer lease.End()
 	inst, err := lock.Begin(leaseCtx)
 	if err != nil {
+		// The lease ends before anything settles: a settling that waits on the trust service must
+		// never hold it (a fence would wait on it past its acknowledgement).
+		lease.End()
+		if inst != nil {
+			inst.Abort(context.WithoutCancel(ctx))
+		}
 		return nil, fmt.Errorf("the account's install was refused: %w", err)
 	}
-	ctx = leaseCtx
-	ul, err := user.newLogin(ctx, data, params, inst)
+	ul, err := user.newLogin(leaseCtx, data, params, inst)
+	// Steps 1 and 2 are over: the lease ends here, before step 3 or the abort, which retry on the
+	// trust service. The account's locks, held until they finish, and the two stores'
+	// disagreement keep the account frozen meanwhile.
+	lease.End()
 	if err != nil {
 		inst.Abort(context.WithoutCancel(ctx))
 		return nil, err

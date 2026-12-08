@@ -1012,3 +1012,52 @@ func TestADisconnectRacingAnotherPersonsReplacement(t *testing.T) {
 		t.Fatalf("alice's row: %+v", old)
 	}
 }
+
+// An install's lease ends once its steps 1 and 2 are over, before step 3 or an abort settles on
+// the trust service: a fence while that settling retries against a trust service that doesn't
+// answer lands and acknowledges, never stuck (recheck #2 repair, P2).
+func TestAFenceDuringAnInstallsSettlingIsNeverStuck(t *testing.T) {
+	for _, settling := range []string{"finish", "abort", "step 1"} {
+		t.Run(settling, func(t *testing.T) {
+			shortLedger(t, time.Hour)
+			g := startGated(t)
+			g.t = t
+			stalls := g.net.Stalls()
+			point := "ledger-before-finish"
+			var mod func(h, c map[string]any)
+			if settling == "step 1" {
+				// Step 1's own request hangs: the fence's revocation cuts it off.
+				point = "ledger-before-begin"
+			}
+			if settling == "abort" {
+				// Step 2 held past the grant's deadline rolls back, and the install aborts.
+				point = "ledger-after-host-row"
+				mod = func(_, c map[string]any) { c["exp"] = c["iat"].(int64) + 3 }
+			}
+			stalls.Hold(point)
+			session, step := g.beginLogin(testconnector.FlowUsername)
+			g.submit(session, step, map[string]string{"username": "settling-" + settling}, mod)
+			waitUntil(t, "the install held", 10*time.Second, func() bool { return stalls.Reached(point) > 0 })
+			if settling == "abort" {
+				time.Sleep(3500 * time.Millisecond)
+			}
+			g.trust.slowLedger.Store(true)
+			stalls.Release(point)
+			time.Sleep(500 * time.Millisecond) // the settling is retrying
+			g.trust.fenced.Store(true)
+			waitUntil(t, "the fence", 5*time.Second, func() bool { s, _ := effect.Process().Fence.State(effect.HostScope); return s == effect.Fenced })
+			time.Sleep(effect.AckLimit + time.Second)
+			if _, stuck := effect.Process().Fence.State(effect.HostScope); stuck {
+				t.Fatal("a fence during an install's settling left the scope stuck")
+			}
+			g.trust.slowLedger.Store(false)
+			g.trust.fenced.Store(false)
+			if settling == "step 1" {
+				waitUntil(t, "the login settled", 10*time.Second, func() bool {
+					st := g.row(session).State
+					return st == trust.LedgerUnknown || st == trust.LedgerFailed
+				})
+			}
+		})
+	}
+}

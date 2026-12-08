@@ -226,10 +226,10 @@ index 0000000000000000000000000000000000000000..13a5d5ce5ade0e33bfda9c14af6e5f9e
 +}
 diff --git b/bridgev2/trioditis_ledger.go b/bridgev2/trioditis_ledger.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..f750232a8d84ec3e58bf93851ae5a3196237e5ff
+index 0000000000000000000000000000000000000000..66b3f9363292d58c32c70d553d4fa6a246c1a067
 --- /dev/null
 +++ b/bridgev2/trioditis_ledger.go
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,81 @@
 +// Trioditis: the install commit's hook in this package (ADR 0016 of the v2 repository, phase 3
 +// slice 3c-2). An account lives in the host's database (user_login) and its row in the trust
 +// service's provider-state ledger, so an install is one commit across two stores, ordered by
@@ -262,7 +262,9 @@ index 0000000000000000000000000000000000000000..f750232a8d84ec3e58bf93851ae5a319
 +// LedgerLock is an install's locks, held until it finishes or aborts.
 +type LedgerLock interface {
 +	// Begin is step 1, under ctx, the install lease's context: refused if that context has ended
-+	// (the grant's deadline, a fence's revocation). On an error it releases the locks.
++	// (the grant's deadline, a fence's revocation). On an error with no install it has released
++	// the locks; with one (step 1 landed, then the lease ended), the caller aborts it once its
++	// lease has ended.
 +	Begin(ctx context.Context) (LedgerInstall, error)
 +	// Release gives the locks up without beginning (the gate refused the install).
 +	Release()
@@ -310,10 +312,10 @@ index 0000000000000000000000000000000000000000..f750232a8d84ec3e58bf93851ae5a319
 +	return box.ledger.Lock(ctx, login)
 +}
 diff --git a/bridgev2/userlogin.go b/bridgev2/userlogin.go
-index 06904d1f18261db98b36b4b71fafa073952eef2a..e88268bc302b8cace3b13c20b89072a94a338ce5 100644
+index 06904d1f18261db98b36b4b71fafa073952eef2a..0dd3cfa8d0239eb58220ffa57ee1e4ad9c669c53 100644
 --- a/bridgev2/userlogin.go
 +++ b/bridgev2/userlogin.go
-@@ -192,10 +192,46 @@ type NewLoginParams struct {
+@@ -192,10 +192,55 @@ type NewLoginParams struct {
  //
  // This will automatically call LoadUserLogin after creating the UserLogin object.
  // The load method defaults to the network connector's LoadUserLogin method, but it can be overridden in params.
@@ -342,10 +344,19 @@ index 06904d1f18261db98b36b4b71fafa073952eef2a..e88268bc302b8cace3b13c20b89072a9
 +	defer lease.End()
 +	inst, err := lock.Begin(leaseCtx)
 +	if err != nil {
++		// The lease ends before anything settles: a settling that waits on the trust service must
++		// never hold it (a fence would wait on it past its acknowledgement).
++		lease.End()
++		if inst != nil {
++			inst.Abort(context.WithoutCancel(ctx))
++		}
 +		return nil, fmt.Errorf("the account's install was refused: %w", err)
 +	}
-+	ctx = leaseCtx
-+	ul, err := user.newLogin(ctx, data, params, inst)
++	ul, err := user.newLogin(leaseCtx, data, params, inst)
++	// Steps 1 and 2 are over: the lease ends here, before step 3 or the abort, which retry on the
++	// trust service. The account's locks, held until they finish, and the two stores'
++	// disagreement keep the account frozen meanwhile.
++	lease.End()
 +	if err != nil {
 +		inst.Abort(context.WithoutCancel(ctx))
 +		return nil, err
@@ -360,7 +371,7 @@ index 06904d1f18261db98b36b4b71fafa073952eef2a..e88268bc302b8cace3b13c20b89072a9
  	data.BridgeID = user.BridgeID
  	data.UserMXID = user.MXID
  	if data.Metadata == nil {
-@@ -287,18 +323,24 @@ func (user *User) NewLogin(ctx context.Context, data *database.UserLogin, params
+@@ -287,18 +332,24 @@ func (user *User) NewLogin(ctx context.Context, data *database.UserLogin, params
  		ul.Log.Error().Msg("LoadUserLogin didn't fill Client in NewLogin")
  		return nil, fmt.Errorf("client not filled by LoadUserLogin")
  	}
