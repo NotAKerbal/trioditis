@@ -423,3 +423,68 @@ func TestLedgerRefusesBadRequests(t *testing.T) {
 		t.Fatalf("an install with no fingerprint: %v", err)
 	}
 }
+
+// A write retried after its answer was lost lands once: a crossing (by its effect's ID) adds its
+// entry once, and step 1 again answers the row it made, unchanged.
+func TestLedgerRetriedWritesLandOnce(t *testing.T) {
+	s, ctx := ledgerStore(t), context.Background()
+	cross := effect(alice, "x", &EntrySpec{Kind: "fixture-session", Step: "fixture/login-step", Policy: PolicyConfirmed})
+	cross.Effect = "effect-1"
+	first := ok(t)(s.RecordLoginEffect(ctx, cross))
+	again := ok(t)(s.RecordLoginEffect(ctx, cross))
+	if len(again.Entries) != 1 || again.Revision != first.Revision {
+		t.Fatalf("a retried crossing: %+v", again)
+	}
+	other := cross
+	other.Effect = "effect-2"
+	if r := ok(t)(s.RecordLoginEffect(ctx, other)); len(r.Entries) != 2 {
+		t.Fatalf("a second effect: %+v", r)
+	}
+	b := Begin{LoginEffect: effect(alice, "x", nil), LoginID: "acct", Origin: OriginMade, Session: sessionEntry(key("s"))}
+	r1 := ok(t)(s.BeginInstall(ctx, b))
+	r2 := ok(t)(s.BeginInstall(ctx, b))
+	if r2.ID != r1.ID || r2.Revision != r1.Revision || r2.State != LedgerInstalling {
+		t.Fatalf("a retried step 1: %+v", r2)
+	}
+	// Another fingerprint, or another person, is no retry.
+	b2 := b
+	b2.Session = sessionEntry(key("other"))
+	if _, err := s.BeginInstall(ctx, b2); code(err) != "state" {
+		t.Fatalf("step 1 again with another session: %v", err)
+	}
+	b3 := b
+	b3.LoginEffect = effect(bob, "x", nil)
+	if _, err := s.BeginInstall(ctx, b3); code(err) != "owner" {
+		t.Fatalf("step 1 again by another person: %v", err)
+	}
+}
+
+// The read-only open reads the ledger and refuses every write; with no store there, it opens none.
+func TestLedgerReadOnlyOpen(t *testing.T) {
+	dir := t.TempDir()
+	if err := Init(dir, Marker{ID: markerA, Generation: 1}, zerolog.Nop()); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	r := ok(t)(s.RecordLoginEffect(ctx, effect(alice, "x", nil)))
+	_ = s.Close()
+	ro, err := OpenReadOnly(dir, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	rows, err := ro.LedgerRows(ctx, "fixture")
+	if err != nil || len(rows) != 1 || rows[0].ID != r.ID {
+		t.Fatalf("read-only rows: %v %v", rows, err)
+	}
+	if _, err = ro.RecordLoginEffect(ctx, effect(alice, "y", nil)); err == nil {
+		t.Fatal("a write through the read-only store")
+	}
+	if _, err = OpenReadOnly(t.TempDir(), zerolog.Nop()); err == nil {
+		t.Fatal("a read-only open of no store")
+	}
+}

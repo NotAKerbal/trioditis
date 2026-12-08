@@ -150,6 +150,7 @@ type LedgerRequest struct {
 	CommandID string     `json:"commandId,omitempty"`
 	Deadline  int64      `json:"deadline,omitempty"`
 	Cross     *EntrySpec `json:"cross,omitempty"`
+	Effect    string     `json:"effect,omitempty"`
 	Row       string     `json:"row,omitempty"`
 	LoginID   string     `json:"loginId,omitempty"`
 	Origin    string     `json:"origin,omitempty"`

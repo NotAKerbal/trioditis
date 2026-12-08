@@ -118,6 +118,9 @@ func (s *Store) upgrade(ctx context.Context) error {
 		if version > SchemaVersion {
 			return fmt.Errorf("trust: the store's schema is version %d, newer than this build's %d", version, SchemaVersion)
 		}
+		if version == SchemaVersion {
+			return nil
+		}
 		if version < 2 {
 			if err = execStatements(ctx, s.db, ledgerSchema); err != nil {
 				return err
@@ -126,6 +129,27 @@ func (s *Store) upgrade(ctx context.Context) error {
 		_, err = s.db.Exec(ctx, `INSERT INTO trust_version (id, version) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET version=excluded.version`, SchemaVersion)
 		return err
 	})
+}
+
+// OpenReadOnly opens the store in dir to read it (the operator's and the checks' listings): no
+// upgrade runs and nothing is written; a store whose schema isn't this build's is refused.
+func OpenReadOnly(dir string, log zerolog.Logger) (*Store, error) {
+	path := filepath.Join(dir, StoreFile)
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	db, err := dbutil.NewFromConfig("trioditis-bridge-trust-read", dbutil.Config{PoolConfig: dbutil.PoolConfig{
+		Type: "sqlite3-fk-wal", URI: "file:" + path + "?mode=ro", MaxOpenConns: 1, MaxIdleConns: 1,
+	}}, dbutil.ZeroLogger(log))
+	if err != nil {
+		return nil, err
+	}
+	var version int64
+	if err = db.QueryRow(context.Background(), `SELECT version FROM trust_version WHERE id=1`).Scan(&version); err != nil || version != SchemaVersion {
+		_ = db.Close()
+		return nil, fmt.Errorf("trust: the store's schema isn't this build's (%d)", version)
+	}
+	return &Store{db: db}, nil
 }
 
 func execStatements(ctx context.Context, db *dbutil.Database, statements string) error {

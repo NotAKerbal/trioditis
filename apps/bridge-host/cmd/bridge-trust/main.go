@@ -121,7 +121,7 @@ func run(log zerolog.Logger, args []string) error {
 		if len(args) < 3 || (args[1] != "rows" && args[1] != "pointer") || (args[1] == "pointer" && len(args) != 4) {
 			return errors.New("usage: bridge-trust ledger rows <network> [state...] | ledger pointer <network> <login id>")
 		}
-		store, err := trust.Open(dataDir, log.With().Str("db_section", "trust").Logger())
+		store, err := trust.OpenReadOnly(dataDir, log.With().Str("db_section", "trust").Logger())
 		if err != nil {
 			return fmt.Errorf("opening the binding store: %w", err)
 		}

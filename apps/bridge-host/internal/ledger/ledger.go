@@ -10,6 +10,8 @@ package ledger
 
 import (
 	"context"
+	cryptorand "crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -172,6 +174,12 @@ func (l *Ledger) write(ctx context.Context, route string, req trust.LedgerReques
 	return row, err
 }
 
+func randomEffectID() string {
+	b := make([]byte, 12)
+	_, _ = cryptorand.Read(b)
+	return hex.EncodeToString(b)
+}
+
 func deadlineOf(p *effect.Permit) int64 {
 	if p.GrantExp > 0 {
 		return p.GrantExp * 1000
@@ -192,6 +200,8 @@ func (l *Ledger) Effect(ctx context.Context, p *effect.Permit, site effect.Site,
 		Deadline: deadlineOf(p)}
 	if change != nil {
 		req.Cross = &trust.EntrySpec{Kind: change.Kind, Step: site.Name(), Policy: change.Policy, Identity: identity}
+		// One ID per effect: a retry after a lost answer adds its entry once.
+		req.Effect = randomEffectID()
 	}
 	row, err := l.write(context.WithoutCancel(ctx), "login-effect", req)
 	if err != nil {

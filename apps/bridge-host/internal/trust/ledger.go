@@ -129,8 +129,10 @@ CREATE TABLE trust_ledger_entry (
 	policy   TEXT    NOT NULL,
 	identity TEXT    NOT NULL DEFAULT '',
 	state    TEXT    NOT NULL,
+	effect   TEXT    NOT NULL DEFAULT '',
 	PRIMARY KEY (row_id, idx)
 );
+CREATE UNIQUE INDEX trust_ledger_entry_effect ON trust_ledger_entry (row_id, effect) WHERE effect <> '';
 CREATE INDEX trust_ledger_entry_identity ON trust_ledger_entry (identity);
 CREATE TABLE trust_ledger_pointer (
 	network  TEXT   NOT NULL,
@@ -330,9 +332,14 @@ func (s *Store) save(ctx context.Context, r *LedgerRow) error {
 }
 
 func (s *Store) addEntry(ctx context.Context, r *LedgerRow, e EntrySpec) error {
+	return s.addEntryFor(ctx, r, e, "")
+}
+
+// addEntryFor adds an entry for one effect (its ID, "" for none): an effect's entry is added once.
+func (s *Store) addEntryFor(ctx context.Context, r *LedgerRow, e EntrySpec, effect string) error {
 	idx := len(r.Entries)
-	_, err := s.db.Exec(ctx, `INSERT INTO trust_ledger_entry (row_id, idx, kind, step, policy, identity, state) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		r.ID, idx, e.Kind, e.Step, e.Policy, e.Identity, EntryLive)
+	_, err := s.db.Exec(ctx, `INSERT INTO trust_ledger_entry (row_id, idx, kind, step, policy, identity, state, effect) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		r.ID, idx, e.Kind, e.Step, e.Policy, e.Identity, EntryLive, effect)
 	if err == nil {
 		r.Entries = append(r.Entries, LedgerEntry{Index: idx, Kind: e.Kind, Step: e.Step, Policy: e.Policy, Identity: e.Identity, State: EntryLive})
 	}
@@ -406,12 +413,15 @@ type LoginEffect struct {
 	// Cross is the entry a state-changing step adds; nil for a step that leaves nothing the
 	// provider keeps (a dial, an acknowledgment).
 	Cross *EntrySpec
+	// Effect names the one effect (random, per gate check): a write retried after its answer was
+	// lost adds its entry once.
+	Effect string
 }
 
 func (e *LoginEffect) valid() bool {
 	return e.Iss != "" && e.Sub != "" && tokenish(e.UserID, 128) && fenceScope.MatchString(e.Network) &&
 		e.Network != AllNetworks && tokenish(e.Session, 128) && tokenish(e.CommandID, 128) && e.Deadline > 0 &&
-		(e.Cross == nil || validEntry(*e.Cross))
+		(e.Cross == nil || validEntry(*e.Cross)) && (e.Effect == "" || tokenish(e.Effect, 64))
 }
 
 // openRow finds the login's row, making it `open` if there is none; another person's is refused,
@@ -461,8 +471,18 @@ func (s *Store) RecordLoginEffect(ctx context.Context, e LoginEffect) (*LedgerRo
 		if err != nil {
 			return err
 		}
+		if e.Cross != nil && e.Effect != "" {
+			var n int
+			if err = s.db.QueryRow(ctx, `SELECT COUNT(*) FROM trust_ledger_entry WHERE row_id=$1 AND effect=$2`, r.ID, e.Effect).Scan(&n); err != nil {
+				return err
+			}
+			if n > 0 {
+				out = r // crossed already: a retry whose answer was lost
+				return nil
+			}
+		}
 		if e.Cross != nil {
-			if err = s.addEntry(ctx, r, *e.Cross); err != nil {
+			if err = s.addEntryFor(ctx, r, *e.Cross, e.Effect); err != nil {
 				return err
 			}
 			if !r.Crossed {
@@ -534,6 +554,13 @@ func (s *Store) BeginInstall(ctx context.Context, b Begin) (*LedgerRow, error) {
 	}
 	var out *LedgerRow
 	err := s.txn(ctx, func(ctx context.Context) error {
+		// Landed already (a retry whose answer was lost): the same login's row installing this
+		// account and session, by the same person.
+		if r, err := s.LoginRow(ctx, b.Network, b.LoginEffect.Session); err == nil && r.State == LedgerInstalling &&
+			r.LoginID == b.LoginID && r.Fingerprint == b.Session.Identity && r.Iss == b.Iss && r.Sub == b.Sub {
+			out = r
+			return nil
+		}
 		r, err := s.openRow(ctx, &b.LoginEffect)
 		if err != nil {
 			return err

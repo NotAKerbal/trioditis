@@ -98,7 +98,7 @@ func (s *Service) effectOf(r *http.Request, req *LedgerRequest) (LoginEffect, er
 		return LoginEffect{}, err
 	}
 	return LoginEffect{Iss: iss, Sub: sub, UserID: req.UserID, Network: req.Network, Session: req.Session,
-		CommandID: req.CommandID, Deadline: req.Deadline, Cross: req.Cross}, nil
+		CommandID: req.CommandID, Deadline: req.Deadline, Cross: req.Cross, Effect: req.Effect}, nil
 }
 
 func (s *Service) handleLoginEffect(r *http.Request, req *LedgerRequest) (*LedgerRow, error) {
