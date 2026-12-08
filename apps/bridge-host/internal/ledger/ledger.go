@@ -406,8 +406,12 @@ func (i *install) Commit(ctx context.Context) error {
 		return err
 	}
 	if len(i.material) > 0 {
-		return keepWith(ctx, i.cfg, i.userID, i.row.ID, SessionMaterial, i.material)
+		if err := keepWith(ctx, i.cfg, i.userID, i.row.ID, SessionMaterial, i.material); err != nil {
+			return err
+		}
 	}
+	// A test seam: the host row written, user_login not yet (the transaction is open).
+	i.cfg.stall(ctx, "ledger-after-host-row")
 	return nil
 }
 

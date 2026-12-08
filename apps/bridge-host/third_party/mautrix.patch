@@ -310,7 +310,7 @@ index 0000000000000000000000000000000000000000..f750232a8d84ec3e58bf93851ae5a319
 +	return box.ledger.Lock(ctx, login)
 +}
 diff --git a/bridgev2/userlogin.go b/bridgev2/userlogin.go
-index 06904d1f18261db98b36b4b71fafa073952eef2a..fc834491d80ee33c1012634429e7272b75e57c80 100644
+index 06904d1f18261db98b36b4b71fafa073952eef2a..e88268bc302b8cace3b13c20b89072a94a338ce5 100644
 --- a/bridgev2/userlogin.go
 +++ b/bridgev2/userlogin.go
 @@ -192,10 +192,46 @@ type NewLoginParams struct {
@@ -360,7 +360,7 @@ index 06904d1f18261db98b36b4b71fafa073952eef2a..fc834491d80ee33c1012634429e7272b
  	data.BridgeID = user.BridgeID
  	data.UserMXID = user.MXID
  	if data.Metadata == nil {
-@@ -287,18 +323,22 @@ func (user *User) NewLogin(ctx context.Context, data *database.UserLogin, params
+@@ -287,18 +323,24 @@ func (user *User) NewLogin(ctx context.Context, data *database.UserLogin, params
  		ul.Log.Error().Msg("LoadUserLogin didn't fill Client in NewLogin")
  		return nil, fmt.Errorf("client not filled by LoadUserLogin")
  	}
@@ -368,8 +368,10 @@ index 06904d1f18261db98b36b4b71fafa073952eef2a..fc834491d80ee33c1012634429e7272b
 -		err = user.Bridge.DB.UserLogin.Insert(noCancelCtx, ul.UserLogin)
 -		if err != nil {
 -			return nil, err
-+	// Trioditis: step 2, user_login and the ledger's host row in one transaction (3c-2).
-+	err = user.Bridge.DB.DoTxn(noCancelCtx, nil, func(ctx context.Context) error {
++	// Trioditis: step 2, user_login and the ledger's host row in one transaction (3c-2), on the
++	// install lease's context (ctx): a grant's deadline or a fence's revocation at any point before
++	// the commit rolls the whole transaction back.
++	err = user.Bridge.DB.DoTxn(ul.Log.WithContext(ctx), nil, func(ctx context.Context) error {
 +		if err := inst.Commit(ctx); err != nil {
 +			return err
 +		}

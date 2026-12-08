@@ -779,3 +779,56 @@ func TestADisconnectRacingAReinstall(t *testing.T) {
 		}
 	}
 }
+
+// An install's lease ending inside step 2 (its grant's deadline, or a fence's revocation), after
+// the host row is written and before user_login, rolls the whole transaction back: neither row
+// commits, the ledger row settles as an install that never committed, and step 3 never runs
+// (recheck repair, P1).
+func TestStep2RollsBackWhenItsLeaseEnds(t *testing.T) {
+	for _, ending := range []string{"expired", "fenced"} {
+		t.Run(ending, func(t *testing.T) {
+			shortLedger(t, time.Hour)
+			g := startGated(t)
+			g.t = t
+			ctx := context.Background()
+			loginID := "step2-" + ending
+			stalls := g.net.Stalls()
+			stalls.Hold("ledger-after-host-row")
+			var mod func(h, c map[string]any)
+			if ending == "expired" {
+				mod = func(_, c map[string]any) { c["exp"] = c["iat"].(int64) + 3 }
+			}
+			session, step := g.beginLogin(testconnector.FlowUsername)
+			g.submit(session, step, map[string]string{"username": loginID}, mod)
+			waitUntil(t, "step 2 held after the host row", 10*time.Second, func() bool { return stalls.Reached("ledger-after-host-row") > 0 })
+			if ending == "expired" {
+				time.Sleep(3500 * time.Millisecond)
+			} else {
+				g.trust.fenced.Store(true)
+				time.Sleep(effect.DrainLimit + 700*time.Millisecond) // drained, then revoked
+			}
+			stalls.Release("ledger-after-host-row")
+			g.loginEnded(session, protocol.StepError)
+			waitUntil(t, "the row settled", 5*time.Second, func() bool { return g.row(session).State != trust.LedgerInstalling })
+			if r := g.row(session); r.State != trust.LedgerUnknown {
+				t.Fatalf("the install's row: %+v", r)
+			}
+			if _, err := g.host.Store.LedgerRow(ctx, ledgerNet, loginID, store.LedgerKindAccount); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("the host row committed: %v", err)
+			}
+			if ul, _ := g.host.Bridge.DB.UserLogin.GetByID(ctx, networkid.UserLoginID(loginID)); ul != nil {
+				t.Fatal("user_login committed")
+			}
+			if ptr, _, _ := g.trust.ledger.AccountPointer(ctx, ledgerNet, loginID); ptr.Row != "" {
+				t.Fatalf("the pointer: %+v", ptr)
+			}
+			if ending == "fenced" {
+				waitUntil(t, "the fence", 5*time.Second, func() bool { s, _ := effect.Process().Fence.State(effect.HostScope); return s == effect.Fenced })
+				if _, stuck := effect.Process().Fence.State(effect.HostScope); stuck {
+					t.Fatal("the fence left the scope stuck")
+				}
+				g.trust.fenced.Store(false)
+			}
+		})
+	}
+}

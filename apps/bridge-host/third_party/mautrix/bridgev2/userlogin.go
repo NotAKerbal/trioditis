@@ -323,8 +323,10 @@ func (user *User) newLogin(ctx context.Context, data *database.UserLogin, params
 		ul.Log.Error().Msg("LoadUserLogin didn't fill Client in NewLogin")
 		return nil, fmt.Errorf("client not filled by LoadUserLogin")
 	}
-	// Trioditis: step 2, user_login and the ledger's host row in one transaction (3c-2).
-	err = user.Bridge.DB.DoTxn(noCancelCtx, nil, func(ctx context.Context) error {
+	// Trioditis: step 2, user_login and the ledger's host row in one transaction (3c-2), on the
+	// install lease's context (ctx): a grant's deadline or a fence's revocation at any point before
+	// the commit rolls the whole transaction back.
+	err = user.Bridge.DB.DoTxn(ul.Log.WithContext(ctx), nil, func(ctx context.Context) error {
 		if err := inst.Commit(ctx); err != nil {
 			return err
 		}
