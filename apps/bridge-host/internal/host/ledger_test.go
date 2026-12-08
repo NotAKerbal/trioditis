@@ -137,7 +137,12 @@ func (g *gatedHarness) restart(restore string) {
 		if err != nil {
 			g.t.Fatal(err)
 		}
-		if err = os.WriteFile(db, data, 0o600); err != nil {
+		// A new file renamed into place, as a restore lays down its own: a handle the stopped
+		// host still held on the old file can't checkpoint into it.
+		if err = os.WriteFile(db+".restore", data, 0o600); err != nil {
+			g.t.Fatal(err)
+		}
+		if err = os.Rename(db+".restore", db); err != nil {
 			g.t.Fatal(err)
 		}
 	}
@@ -467,9 +472,11 @@ func TestReplacementAndTheFreeze(t *testing.T) {
 	if ptr, _, _ := g.trust.ledger.AccountPointer(ctx, ledgerNet, string(aliceLogin)); ptr.Row != "" {
 		t.Fatalf("the pointer after a disconnect: %+v", ptr)
 	}
-	if _, err := g.host.Store.LedgerRow(ctx, ledgerNet, string(aliceLogin), store.LedgerKindAccount); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("the host row after a disconnect: %v", err)
-	}
+	// The host row goes once the row's settling has landed.
+	waitUntil(t, "the host row gone after a disconnect", 5*time.Second, func() bool {
+		_, err := g.host.Store.LedgerRow(ctx, ledgerNet, string(aliceLogin), store.LedgerKindAccount)
+		return errors.Is(err, store.ErrNotFound)
+	})
 }
 
 // A host database restored from before a reinstall: the restored account (its row superseded) is
