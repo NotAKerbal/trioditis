@@ -188,17 +188,20 @@ describe('core mode builds no command', () => {
         historical: false,
       })
     })
+    // Thunks, each started only when awaited: a refusal started early would reject before
+    // anything handles it.
     const refusals = [
-      alice.as.mutation(api.messages.send, {
-        chatId,
-        clientMessageId: 'client-message-0001',
-        forBridge: sealed('b'),
-        copy: sealed('c'),
-      }),
-      alice.as.mutation(api.chats.markRead, { chatId }),
-      alice.as.mutation(api.messages.react, { chatId, messageId, key: '👍' }),
+      () =>
+        alice.as.mutation(api.messages.send, {
+          chatId,
+          clientMessageId: 'client-message-0001',
+          forBridge: sealed('b'),
+          copy: sealed('c'),
+        }),
+      () => alice.as.mutation(api.chats.markRead, { chatId }),
+      () => alice.as.mutation(api.messages.react, { chatId, messageId, key: '👍' }),
     ]
-    for (const call of refusals) expect(await code(call)).toBe('notInCoreMode')
+    for (const call of refusals) expect(await code(call())).toBe('notInCoreMode')
     const account = await t.run(async (ctx) => (await ctx.db.query('networkAccounts').first())!._id)
     expect(await code(alice.as.mutation(api.logins.logout, { networkAccountId: account }))).toBe('notInCoreMode')
     expect(await outbox(t)).toHaveLength(0)
