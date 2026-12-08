@@ -7,6 +7,7 @@ import sodium from 'libsodium-wrappers-sumo'
 import { signingKeyPair } from './identity.ts'
 
 export * from './identity.ts'
+export * from './command.ts'
 
 /** Resolves once libsodium has loaded. Call before anything else in this module. */
 export async function ready(): Promise<void> {
