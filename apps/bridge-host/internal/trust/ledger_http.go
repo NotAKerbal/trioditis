@@ -21,7 +21,8 @@ func (s *Service) LedgerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/ledger/install-finish", s.ledgerHandler(s.handleInstallFinish))
 	mux.HandleFunc("POST /v1/ledger/install-abort", s.ledgerHandler(s.handleInstallAbort))
 	mux.HandleFunc("POST /v1/ledger/lose", s.ledgerHandler(s.handleLose))
-	mux.HandleFunc("POST /v1/ledger/disconnected", s.ledgerHandler(s.handleDisconnected))
+	mux.HandleFunc("POST /v1/ledger/disconnect-begin", s.ledgerHandler(s.handleDisconnectBegin))
+	mux.HandleFunc("POST /v1/ledger/disconnect-settle", s.ledgerHandler(s.handleDisconnectSettle))
 	mux.HandleFunc("GET /v1/ledger/rows", s.handleLedgerRows)
 }
 
@@ -148,11 +149,18 @@ func (s *Service) handleLose(r *http.Request, req *LedgerRequest) (*LedgerRow, e
 	return s.Store.LoseAccount(r.Context(), req.Network, req.Row)
 }
 
-func (s *Service) handleDisconnected(r *http.Request, req *LedgerRequest) (*LedgerRow, error) {
+func (s *Service) handleDisconnectBegin(r *http.Request, req *LedgerRequest) (*LedgerRow, error) {
 	if !rowID(req.Row) {
 		return nil, ErrLedgerBadRequest
 	}
-	return s.Store.Disconnected(r.Context(), req.Network, req.Row, req.LoginID, req.Outcome)
+	return s.Store.BeginDisconnect(r.Context(), req.Network, req.Row, req.LoginID, req.CommandID)
+}
+
+func (s *Service) handleDisconnectSettle(r *http.Request, req *LedgerRequest) (*LedgerRow, error) {
+	if !rowID(req.Row) {
+		return nil, ErrLedgerBadRequest
+	}
+	return s.Store.SettleDisconnect(r.Context(), req.Network, req.Row, req.Outcome)
 }
 
 func (s *Service) handleLedgerRows(w http.ResponseWriter, r *http.Request) {
@@ -191,7 +199,7 @@ func (s *Service) handleLedgerRows(w http.ResponseWriter, r *http.Request) {
 }
 
 var rowStates = []string{LedgerOpen, LedgerCrossed, LedgerInstalling, LedgerInstalled, LedgerFailed, LedgerUnknown,
-	LedgerCleaned, LedgerSuperseded, LedgerReleased, LedgerCleanupCrossed, LedgerAbsent, LedgerManualDone}
+	LedgerCleaned, LedgerSuperseded, LedgerReleased, LedgerCleanupCrossed, LedgerAbsent, LedgerManualDone, LedgerDisconnecting}
 
 func rowID(id string) bool {
 	if len(id) != 32 {

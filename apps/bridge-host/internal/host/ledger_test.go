@@ -717,7 +717,10 @@ func TestADisconnectSettlesByTheProvidersWord(t *testing.T) {
 			logout := g.trust.newCommand(g.alice, command.KindDisconnect)
 			logout.Account = g.account
 			g.mustCommand(g.trust.signed(t, g.alice, logout, signedOpts{}))
-			waitUntil(t, "the row settled", 10*time.Second, func() bool { return g.rowByID(rowID).State != trust.LedgerInstalled })
+			waitUntil(t, "the row settled", 10*time.Second, func() bool {
+				st := g.rowByID(rowID).State
+				return st != trust.LedgerInstalled && st != trust.LedgerDisconnecting
+			})
 			if c.sw != "" {
 				g.prov.Set(c.sw, false)
 			}
@@ -871,5 +874,80 @@ func TestADisconnectsSettlingIsFinishedWithoutARestart(t *testing.T) {
 	time.Sleep(time.Second)
 	if g.accountHellos(string(aliceLogin)) != hellos {
 		t.Fatal("the disconnected account connected again")
+	}
+}
+
+// A disconnect records its intent before the provider is contacted, and a crash anywhere after
+// that never leaves the account installed or reconnects it: after the restart the reconciler
+// deletes the local account and settles the row unknown, pending (recheck repair, P1).
+func TestADisconnectCrashedPartWayNeverReconnects(t *testing.T) {
+	cases := []struct {
+		point, sw string
+		// request: the logout reached the provider; removed: the provider removed the session.
+		request, removed bool
+	}{
+		{"ledger-before-logout", "", false, false},
+		{"ledger-after-logout", "", true, true},
+		{"ledger-after-logout", "fail-logout", true, false},
+		{"ledger-before-disconnect-settle", "", true, true},
+	}
+	for _, c := range cases {
+		t.Run(c.point+"/"+map[bool]string{true: "removed", false: "kept"}[c.removed], func(t *testing.T) {
+			shortLedger(t, time.Hour)
+			g := startGated(t)
+			g.t = t
+			ctx := context.Background()
+			rowID, _ := g.host.Store.LedgerRow(ctx, ledgerNet, string(aliceLogin), store.LedgerKindAccount)
+			row := g.rowByID(rowID)
+			var sid string
+			for _, r := range g.prov.Records() {
+				if r.Type == "session" && sessionDigest(t, r.Ref) == row.Fingerprint {
+					sid = r.Ref
+				}
+			}
+			stalls := g.net.Stalls()
+			stalls.Hold(c.point)
+			if c.sw != "" {
+				g.prov.Set(c.sw, true)
+			}
+			logout := g.trust.newCommand(g.alice, command.KindDisconnect)
+			logout.Account = g.account
+			g.mustCommand(g.trust.signed(t, g.alice, logout, signedOpts{}))
+			waitUntil(t, "the disconnect held", 10*time.Second, func() bool { return stalls.Reached(c.point) > 0 })
+			if r := g.rowByID(rowID); r.State != trust.LedgerDisconnecting {
+				t.Fatalf("the intent before the crash: %+v", r)
+			}
+			if c.sw != "" {
+				g.prov.Set(c.sw, false)
+			}
+			logouts := 0
+			for _, r := range g.prov.Records() {
+				if r.Type == "logout" && r.Ref == sid {
+					logouts++
+				}
+			}
+			if (logouts > 0) != c.request {
+				t.Fatalf("the provider got %d logouts", logouts)
+			}
+			hellos := g.accountHellos(string(aliceLogin))
+			g.abandon()
+			waitUntil(t, "the reconciler", 10*time.Second, func() bool { return g.rowByID(rowID).State == trust.LedgerUnknown })
+			if r := g.rowByID(rowID); !r.Pending() {
+				t.Fatalf("after the restart: %+v", r)
+			}
+			if g.hasAccount(string(aliceLogin)) {
+				t.Fatal("the account is still on the host")
+			}
+			if ptr, _, _ := g.trust.ledger.AccountPointer(ctx, ledgerNet, string(aliceLogin)); ptr.Row != "" {
+				t.Fatalf("the pointer: %+v", ptr)
+			}
+			if g.removedAt(sid) != c.removed {
+				t.Fatalf("removed at the provider: %v", g.removedAt(sid))
+			}
+			time.Sleep(time.Second)
+			if g.accountHellos(string(aliceLogin)) != hellos {
+				t.Fatal("the disconnected account reconnected")
+			}
+		})
 	}
 }

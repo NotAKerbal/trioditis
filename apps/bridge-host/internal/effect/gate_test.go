@@ -18,7 +18,7 @@ type fakeAuthority struct {
 	reads int
 }
 
-func (a *fakeAuthority) State(ctx context.Context, userID, _ string) (*TrustState, error) {
+func (a *fakeAuthority) State(ctx context.Context, userID, _, _ string) (*TrustState, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.reads++

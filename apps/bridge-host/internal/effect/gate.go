@@ -37,7 +37,9 @@ var ErrLedger = errors.New("effect: the account's ledger rows don't agree")
 // ID): the Authority then also checks, in the same read, that the account's stores agree, and
 // answers ErrLedger when they don't.
 type Authority interface {
-	State(ctx context.Context, userID, loginID string) (*TrustState, error)
+	// commandID is the command the effect runs under, "" for none: an account whose disconnect is
+	// under way passes only for that disconnect's own command.
+	State(ctx context.Context, userID, loginID, commandID string) (*TrustState, error)
 }
 
 // Logins is the provider-state ledger's side of the gate (3c-2): a login's effect is recorded
@@ -241,7 +243,11 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 		if site.class == ClassLogin || site.class == ClassInstall {
 			account = ""
 		}
-		state, err := cfg.Authority.State(ctx, userID, account)
+		commandID := ""
+		if p != nil {
+			commandID = p.CommandID
+		}
+		state, err := cfg.Authority.State(ctx, userID, account, commandID)
 		switch {
 		case errors.Is(err, ErrLedger):
 			return ctx, nil, g.refuse(site, CodeLedger, p)

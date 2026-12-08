@@ -322,7 +322,8 @@ func TestLedgerCleanupTriesAndManualDone(t *testing.T) {
 	}
 	// Disconnecting an installed account cleans its row and clears its pointer.
 	inst := install(t, s, alice, "d", "acct", OriginMade, key("sd"))
-	if inst = ok(t)(s.Disconnected(ctx, "fixture", inst.ID, "acct", LedgerCleaned)); inst.State != LedgerCleaned {
+	ok(t)(s.BeginDisconnect(ctx, "fixture", inst.ID, "acct", "cmd-disconnect"))
+	if inst = ok(t)(s.SettleDisconnect(ctx, "fixture", inst.ID, LedgerCleaned)); inst.State != LedgerCleaned {
 		t.Fatalf("disconnected: %+v", inst)
 	}
 	if p, _, _ := s.AccountPointer(ctx, "fixture", "acct"); p.Row != "" || p.Revision != 2 {
@@ -487,4 +488,84 @@ func TestLedgerReadOnlyOpen(t *testing.T) {
 	if _, err = OpenReadOnly(t.TempDir(), zerolog.Nop()); err == nil {
 		t.Fatal("a read-only open of no store")
 	}
+}
+
+// A disconnect's intent is durable before the provider is contacted: the row goes disconnecting
+// under its command, the pointer clears (the account acts for no one), the account's state names
+// the disconnect; it settles only from disconnecting, cleaned or absent on the provider's word,
+// unknown (pending) otherwise; retries land once (recheck repair, P1).
+func TestLedgerDisconnectIntent(t *testing.T) {
+	s, ctx := ledgerStore(t), context.Background()
+	r := install(t, s, alice, "a", "acct", OriginMade, key("s1"))
+	if _, err := s.SettleDisconnect(ctx, "fixture", r.ID, LedgerCleaned); code(err) != "state" {
+		t.Fatalf("a settling with no intent: %v", err)
+	}
+	if _, err := s.BeginDisconnect(ctx, "fixture", r.ID, "other", "cmd-1"); code(err) != "owner" {
+		t.Fatalf("an intent for another account: %v", err)
+	}
+	d := ok(t)(s.BeginDisconnect(ctx, "fixture", r.ID, "acct", "cmd-1"))
+	if d.State != LedgerDisconnecting || d.DisconnectCommand != "cmd-1" || !d.Pending() {
+		t.Fatalf("the intent: %+v", d)
+	}
+	if again := ok(t)(s.BeginDisconnect(ctx, "fixture", r.ID, "acct", "cmd-1")); again.Revision != d.Revision {
+		t.Fatalf("a retried intent: %+v", again)
+	}
+	if _, err := s.BeginDisconnect(ctx, "fixture", r.ID, "acct", "cmd-2"); code(err) != "state" {
+		t.Fatalf("another disconnect's intent: %v", err)
+	}
+	acct, err := s.AccountState(ctx, "fixture", "acct")
+	if err != nil || acct.Row != "" || acct.Disconnecting != r.ID || acct.DisconnectingCommand != "cmd-1" {
+		t.Fatalf("the account while disconnecting: %+v %v", acct, err)
+	}
+	u := ok(t)(s.SettleDisconnect(ctx, "fixture", r.ID, LedgerUnknown))
+	if u.State != LedgerUnknown || !u.Pending() {
+		t.Fatalf("settled unknown: %+v", u)
+	}
+	if again := ok(t)(s.SettleDisconnect(ctx, "fixture", r.ID, LedgerUnknown)); again.Revision != u.Revision {
+		t.Fatalf("a retried settling: %+v", again)
+	}
+	if acct, _ = s.AccountState(ctx, "fixture", "acct"); acct.Disconnecting != "" {
+		t.Fatalf("the account once settled: %+v", acct)
+	}
+	r2 := install(t, s, alice, "b", "acct2", OriginMade, key("s2"))
+	ok(t)(s.BeginDisconnect(ctx, "fixture", r2.ID, "acct2", "cmd-3"))
+	if a := ok(t)(s.SettleDisconnect(ctx, "fixture", r2.ID, LedgerAbsent)); a.State != LedgerAbsent || a.Pending() {
+		t.Fatalf("settled absent: %+v", a)
+	}
+}
+
+// A store at schema 2 (3c-2a's first build: the ledger, no disconnect intent) with a ledger row
+// upgrades to 3 in one transaction, the row kept and readable.
+func TestLedgerUpgradeFromSchema2(t *testing.T) {
+	dir := t.TempDir()
+	if err := Init(dir, Marker{ID: markerA, Generation: 1}, zerolog.Nop()); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	r := install(t, s, alice, "a", "acct", OriginMade, key("s"))
+	// Back to schema 2: the column 3 adds dropped, the version set back.
+	for _, q := range []string{`ALTER TABLE trust_ledger_row DROP COLUMN disconnect_command`, `UPDATE trust_version SET version=2`} {
+		if _, err = s.db.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = s.Close()
+	s, err = Open(dir, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, err := s.LedgerRowByID(ctx, r.ID)
+	if err != nil || got.State != LedgerInstalled || got.DisconnectCommand != "" {
+		t.Fatalf("the row after the upgrade: %+v %v", got, err)
+	}
+	var version int64
+	if err = s.db.QueryRow(ctx, `SELECT version FROM trust_version`).Scan(&version); err != nil || version != 3 {
+		t.Fatalf("the version: %d %v", version, err)
+	}
+	ok(t)(s.BeginDisconnect(ctx, "fixture", r.ID, "acct", "cmd"))
 }

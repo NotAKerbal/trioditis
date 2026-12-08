@@ -219,6 +219,10 @@ type AccountLedger struct {
 	Row        string `json:"row"`
 	Revision   int64  `json:"revision"`
 	Installing bool   `json:"installing,omitempty"`
+	// Disconnecting is a disconnect under way for the account (its row and command): only that
+	// command's own logout passes the gate for it.
+	Disconnecting        string `json:"disconnecting,omitempty"`
+	DisconnectingCommand string `json:"disconnectingCommand,omitempty"`
 }
 
 // LoginLedger is a login session's ledger row and its state.

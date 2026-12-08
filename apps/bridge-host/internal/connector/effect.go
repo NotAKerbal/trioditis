@@ -134,7 +134,7 @@ type Authority struct {
 	HostRow func(ctx context.Context, loginID string) (string, error)
 }
 
-func (a *Authority) State(ctx context.Context, userID, loginID string) (*effect.TrustState, error) {
+func (a *Authority) State(ctx context.Context, userID, loginID, commandID string) (*effect.TrustState, error) {
 	if a.HostRow == nil {
 		loginID = ""
 	}
@@ -158,6 +158,12 @@ func (a *Authority) State(ctx context.Context, userID, loginID string) (*effect.
 			return nil, effect.ErrLedger
 		case err != nil:
 			return nil, effect.ErrTrustUnavailable
+		case b.Account != nil && b.Account.Disconnecting != "":
+			// A disconnect is under way: only its own command's effects (its logout) pass, for
+			// the row it captured.
+			if commandID == "" || b.Account.DisconnectingCommand != commandID || b.Account.Disconnecting != host {
+				return nil, effect.ErrLedger
+			}
 		case b.Account == nil || b.Account.Installing || b.Account.Row == "" || b.Account.Row != host:
 			return nil, effect.ErrLedger
 		}

@@ -118,12 +118,12 @@ func newFakeTrust(t *testing.T) *fakeTrust {
 			return
 		}
 		if login := r.URL.Query().Get("login"); login != "" {
-			ptr, installing, err := f.ledger.AccountPointer(r.Context(), r.URL.Query().Get("network"), login)
+			acct, err := f.ledger.AccountState(r.Context(), r.URL.Query().Get("network"), login)
 			if err != nil {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			b.Account = &trustproto.AccountLedger{Row: ptr.Row, Revision: ptr.Revision, Installing: installing}
+			b.Account = &acct
 		}
 		_ = json.NewEncoder(w).Encode(b)
 	})

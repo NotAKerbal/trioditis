@@ -20,6 +20,10 @@ const (
 	LedgerCleanupCrossed = "cleanup-crossed"
 	LedgerAbsent         = "absent"
 	LedgerManualDone     = "manual-done"
+	// LedgerDisconnecting is a disconnect's durable intent: recorded before the provider is
+	// contacted, the account's pointer cleared (so the account acts for no one), settled by what
+	// the provider said, or unknown after a crash.
+	LedgerDisconnecting = "disconnecting"
 )
 
 // Entry states: `live` while its row is open, crossed, installing or installed; `pending` once
@@ -116,6 +120,8 @@ type LedgerRow struct {
 	CreatedAt    int64         `json:"createdAt"`
 	UpdatedAt    int64         `json:"updatedAt"`
 	Entries      []LedgerEntry `json:"entries"`
+	// DisconnectCommand is the command a disconnecting row's disconnect runs under.
+	DisconnectCommand string `json:"disconnectCommand,omitempty"`
 }
 
 // Keys is a row's reservation keys: its entries' identities, sorted, each once.

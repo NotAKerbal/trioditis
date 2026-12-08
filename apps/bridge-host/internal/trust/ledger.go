@@ -46,6 +46,7 @@ const (
 	LedgerCleanupCrossed = trustproto.LedgerCleanupCrossed
 	LedgerAbsent         = trustproto.LedgerAbsent
 	LedgerManualDone     = trustproto.LedgerManualDone
+	LedgerDisconnecting  = trustproto.LedgerDisconnecting
 
 	EntryLive           = trustproto.EntryLive
 	EntryPending        = trustproto.EntryPending
@@ -178,13 +179,14 @@ func newRowID() string {
 func nowMs() int64 { return time.Now().UnixMilli() }
 
 const rowColumns = `id, seq, generation, revision, iss, sub, user_id, network, kind, login_session, command_id,
-	login_id, state, crossed, step, origin, fingerprint, base_row, base_revision, tries, deadline, created_at, updated_at`
+	login_id, state, crossed, step, origin, fingerprint, base_row, base_revision, tries, deadline, created_at, updated_at,
+	disconnect_command`
 
 func scanRow(row interface{ Scan(...any) error }) (*LedgerRow, error) {
 	var r LedgerRow
 	err := row.Scan(&r.ID, &r.Seq, &r.Generation, &r.Revision, &r.Iss, &r.Sub, &r.UserID, &r.Network, &r.Kind,
 		&r.LoginSession, &r.CommandID, &r.LoginID, &r.State, &r.Crossed, &r.Step, &r.Origin, &r.Fingerprint,
-		&r.Base.Row, &r.Base.Revision, &r.Tries, &r.Deadline, &r.CreatedAt, &r.UpdatedAt)
+		&r.Base.Row, &r.Base.Revision, &r.Tries, &r.Deadline, &r.CreatedAt, &r.UpdatedAt, &r.DisconnectCommand)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrLedgerNotFound
 	}
@@ -334,9 +336,10 @@ func (s *Store) generation(ctx context.Context) (int64, error) {
 func (s *Store) save(ctx context.Context, r *LedgerRow) error {
 	r.UpdatedAt = nowMs()
 	res, err := s.db.Exec(ctx, `UPDATE trust_ledger_row SET revision=revision+1, login_id=$3, state=$4, crossed=$5, step=$6,
-		origin=$7, fingerprint=$8, base_row=$9, base_revision=$10, tries=$11, updated_at=$12 WHERE id=$1 AND revision=$2`,
+		origin=$7, fingerprint=$8, base_row=$9, base_revision=$10, tries=$11, updated_at=$12, disconnect_command=$13
+		WHERE id=$1 AND revision=$2`,
 		r.ID, r.Revision, r.LoginID, r.State, r.Crossed, r.Step, r.Origin, r.Fingerprint, r.Base.Row, r.Base.Revision,
-		r.Tries, r.UpdatedAt)
+		r.Tries, r.UpdatedAt, r.DisconnectCommand)
 	if err != nil {
 		return err
 	}
@@ -788,11 +791,13 @@ func (s *Store) LoseAccount(ctx context.Context, network, rowID string) (*Ledger
 	return s.settleInstalling(ctx, network, rowID, true)
 }
 
-// Disconnected settles an installed row whose account the person disconnected, on the provider's
-// own word: `cleaned` (it confirmed the session's removal) or `absent` (it says there is no such
-// session); the pointer moves to none. A disconnect with no such word is LoseAccount's (unknown).
-func (s *Store) Disconnected(ctx context.Context, network, rowID, loginID, outcome string) (*LedgerRow, error) {
-	if outcome != LedgerCleaned && outcome != LedgerAbsent {
+// BeginDisconnect is a disconnect's durable intent, recorded before the provider is contacted: an
+// installed row goes `disconnecting` under the disconnect's command, its entries pending (the
+// session may or may not outlive what follows) and the account's pointer cleared, so the account
+// acts for no one but that command's own logout. Answered as it stands when the same command's
+// intent is already recorded (a retry whose answer was lost).
+func (s *Store) BeginDisconnect(ctx context.Context, network, rowID, loginID, command string) (*LedgerRow, error) {
+	if !tokenish(command, 128) {
 		return nil, ErrLedgerBadRequest
 	}
 	var out *LedgerRow
@@ -803,6 +808,10 @@ func (s *Store) Disconnected(ctx context.Context, network, rowID, loginID, outco
 		}
 		if r.Network != network || r.LoginID != loginID {
 			return ErrLedgerOwner
+		}
+		if r.State == LedgerDisconnecting && r.DisconnectCommand == command {
+			out = r
+			return nil
 		}
 		if r.State != LedgerInstalled {
 			return ErrLedgerState
@@ -816,8 +825,8 @@ func (s *Store) Disconnected(ctx context.Context, network, rowID, loginID, outco
 				return err
 			}
 		}
-		r.State = outcome
-		if err = s.moveEntries(ctx, r, outcome, EntryLive); err != nil {
+		r.State, r.DisconnectCommand = LedgerDisconnecting, command
+		if err = s.moveEntries(ctx, r, EntryPending, EntryLive); err != nil {
 			return err
 		}
 		if err = s.save(ctx, r); err != nil {
@@ -827,6 +836,63 @@ func (s *Store) Disconnected(ctx context.Context, network, rowID, loginID, outco
 		return s.bump(ctx, network, r.Keys())
 	})
 	return out, err
+}
+
+// SettleDisconnect settles a disconnecting row by what came of its logout: `cleaned` (the
+// provider confirmed the session's removal) or `absent` (it says there is no such session), only
+// on the provider's own word; `unknown` otherwise (refused, no answer, a connector that reports
+// nothing, a crash), its entries left pending. Answered as it stands when already settled so.
+func (s *Store) SettleDisconnect(ctx context.Context, network, rowID, outcome string) (*LedgerRow, error) {
+	if outcome != LedgerCleaned && outcome != LedgerAbsent && outcome != LedgerUnknown {
+		return nil, ErrLedgerBadRequest
+	}
+	var out *LedgerRow
+	err := s.txn(ctx, func(ctx context.Context) error {
+		r, err := s.LedgerRowByID(ctx, rowID)
+		if err != nil {
+			return err
+		}
+		if r.Network != network {
+			return ErrLedgerOwner
+		}
+		if r.State == outcome && r.DisconnectCommand != "" {
+			out = r
+			return nil
+		}
+		if r.State != LedgerDisconnecting {
+			return ErrLedgerState
+		}
+		r.State = outcome
+		if outcome != LedgerUnknown {
+			if err = s.moveEntries(ctx, r, outcome, EntryPending); err != nil {
+				return err
+			}
+		}
+		if err = s.save(ctx, r); err != nil {
+			return err
+		}
+		out = r
+		return s.bump(ctx, network, r.Keys())
+	})
+	return out, err
+}
+
+// AccountState is the gate's word on an account: its pointer, whether a row is installing for
+// it, and a disconnect under way (its row and command).
+func (s *Store) AccountState(ctx context.Context, network, loginID string) (trustproto.AccountLedger, error) {
+	p, installing, err := s.AccountPointer(ctx, network, loginID)
+	if err != nil {
+		return trustproto.AccountLedger{}, err
+	}
+	out := trustproto.AccountLedger{Row: p.Row, Revision: p.Revision, Installing: installing}
+	rows, err := s.LedgerRowsFor(ctx, network, loginID, LedgerDisconnecting)
+	if err != nil {
+		return out, err
+	}
+	if len(rows) > 0 {
+		out.Disconnecting, out.DisconnectingCommand = rows[0].ID, rows[0].DisconnectCommand
+	}
+	return out, nil
 }
 
 // CrossCleanup is a cleanup's crossing record: the row's compare-and-set (its revision) to

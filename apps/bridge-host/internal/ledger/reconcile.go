@@ -130,7 +130,7 @@ func (l *Ledger) Reconcile(ctx context.Context, br *bridgev2.Bridge, live func(s
 }
 
 // accountStates are the states of an account's rows the reconciler compares with the host.
-var accountStates = []string{trust.LedgerInstalling, trust.LedgerInstalled}
+var accountStates = []string{trust.LedgerInstalling, trust.LedgerInstalled, trust.LedgerDisconnecting}
 
 // AccountLockWait is how long a reconciler run waits for one account's lock before leaving it for
 // the next run. A variable so tests can shorten it.
@@ -202,6 +202,15 @@ func (l *Ledger) reconcileAccount(ctx context.Context, br *bridgev2.Bridge, logi
 			default:
 				failed = errors.Join(failed, err)
 				kept = true
+			}
+		case trust.LedgerDisconnecting:
+			// A disconnect that didn't finish (a crash, or its settling out of retries): whatever
+			// its logout came to isn't known here, so unknown; its account is deleted locally below
+			// and never connects again.
+			if _, err := l.write(ctx, "disconnect-settle", trust.LedgerRequest{Network: cfg.Network, Row: r.ID, Outcome: trust.LedgerUnknown}); err != nil {
+				failed = errors.Join(failed, err)
+			} else {
+				out.Lost++
 			}
 		case trust.LedgerInstalled:
 			if named && hostRow == r.ID && dbLogin != nil {

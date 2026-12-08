@@ -248,12 +248,12 @@ func (s *Service) handleRead(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if login != "" {
-			p, installing, err := s.Store.AccountPointer(r.Context(), network, login)
+			acct, err := s.Store.AccountState(r.Context(), network, login)
 			if err != nil {
 				refuse(w, http.StatusServiceUnavailable, "unavailable")
 				return
 			}
-			out.Account = &trustproto.AccountLedger{Row: p.Row, Revision: p.Revision, Installing: installing}
+			out.Account = &acct
 		}
 		if session != "" {
 			row, err := s.Store.LoginRow(r.Context(), network, session)

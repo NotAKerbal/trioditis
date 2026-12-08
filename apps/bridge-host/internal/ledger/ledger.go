@@ -499,17 +499,21 @@ func (i *install) abort(ctx context.Context) bool {
 
 // Disconnect is a disconnect's ledger side. It takes the account's lock (so no install of the
 // account runs between it and its logout: a replacement waits, or the disconnect waits for one,
-// up to deadline), captures the ledger row the host names for the account before anything, runs
-// logout (the remote logout and the local delete) and settles exactly that row by what the
-// provider said: `cleaned` on removed, `absent` on absent; on anything else (failed, no answer, a
-// connector that reports nothing) `unknown`, its entries pending for cleanup (3c-2b), the pointer
-// cleared. The host row is deleted only once that write has landed, and only while it still names
-// the captured row; if it didn't land, the reconciler settles the row unknown (an installed row
-// whose user_login is gone). Outside the ledger, logout just runs.
-func (l *Ledger) Disconnect(ctx context.Context, loginID string, deadline time.Time, logout func(context.Context) effect.Outcome) error {
+// up to deadline), captures the ledger row the host names for the account, and records the
+// disconnect's durable intent (the row `disconnecting` under command, the pointer cleared: the
+// account acts for no one but this command's own logout) before the provider is contacted; if the
+// intent can't be recorded, nothing is done. Then remote (the logout at the provider) and local
+// (the local delete), and the captured row is settled by what the provider said: `cleaned` on
+// removed, `absent` on absent, `unknown` otherwise, its entries pending. The host row goes once
+// that has landed. After a crash anywhere from the intent on, or a settling that ran out of its
+// retries, the reconciler deletes the local account (never reconnecting it) and settles the row
+// unknown. Outside the ledger, remote and local just run.
+func (l *Ledger) Disconnect(ctx context.Context, loginID, command string, deadline time.Time,
+	remote func(context.Context) effect.Outcome, local func(context.Context)) error {
 	cfg, st := l.config(), l.state()
 	if !cfg.Enabled {
-		logout(ctx)
+		remote(ctx)
+		local(ctx)
 		return nil
 	}
 	waitCtx, cancel := context.WithDeadline(ctx, deadline)
@@ -521,29 +525,38 @@ func (l *Ledger) Disconnect(ctx context.Context, loginID string, deadline time.T
 	defer unlock()
 	row, err := cfg.Store.LedgerRow(ctx, cfg.Network, loginID, store.LedgerKindAccount)
 	if errors.Is(err, store.ErrNotFound) {
-		logout(ctx)
+		// No ledger row: an account the ledger never held (stale). It is deleted locally only;
+		// nothing of it is the ledger's to say at the provider.
+		local(ctx)
 		return nil
 	} else if err != nil {
 		return err
 	}
+	st.busy.Store(row, struct{}{})
+	defer st.busy.Delete(row)
+	if _, err = l.write(context.WithoutCancel(ctx), "disconnect-begin", trust.LedgerRequest{Network: cfg.Network, Row: row,
+		LoginID: loginID, CommandID: command}); err != nil {
+		cfg.Log.Warn().Str("code", trust.LedgerCode(err)).Msg("A disconnect's intent couldn't be recorded; nothing was done")
+		return fmt.Errorf("ledger: recording the disconnect: %w", err)
+	}
 	cfg.stall(ctx, "ledger-before-logout")
-	outcome := logout(ctx)
+	outcome := remote(ctx)
+	cfg.stall(ctx, "ledger-after-logout")
+	local(ctx)
 	cfg.stall(ctx, "ledger-before-disconnect-settle")
-	req := trust.LedgerRequest{Network: cfg.Network, Row: row, LoginID: loginID}
-	route := "lose"
+	req := trust.LedgerRequest{Network: cfg.Network, Row: row, LoginID: loginID, Outcome: trust.LedgerUnknown}
 	switch outcome {
 	case effect.OutcomeRemoved:
-		route, req.Outcome = "disconnected", trust.LedgerCleaned
+		req.Outcome = trust.LedgerCleaned
 	case effect.OutcomeAbsent:
-		route, req.Outcome = "disconnected", trust.LedgerAbsent
+		req.Outcome = trust.LedgerAbsent
 	}
-	settled, err := l.write(context.WithoutCancel(ctx), route, req)
-	if err != nil && retryable(err) {
-		return err
+	settled, err := l.write(context.WithoutCancel(ctx), "disconnect-settle", req)
+	if err != nil {
+		// The reconciler settles it unknown (its next run, under this account's lock).
+		return fmt.Errorf("ledger: settling the disconnect: %w", err)
 	}
-	if err == nil {
-		cfg.Log.Info().Str("row", settled.ID).Str("state", settled.State).Str("outcome", string(outcome)).Msg("Disconnect settled in the ledger")
-	}
+	cfg.Log.Info().Str("row", settled.ID).Str("state", settled.State).Str("outcome", string(outcome)).Msg("Disconnect settled in the ledger")
 	return cfg.Store.DeleteLedgerRow(ctx, cfg.Network, loginID, store.LedgerKindAccount, row)
 }
 
