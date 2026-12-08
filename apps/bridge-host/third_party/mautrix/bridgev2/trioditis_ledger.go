@@ -5,7 +5,9 @@
 // user_login and the host's trioditis_login_ledger row in one database transaction (Commit runs
 // inside it, and refuses an install whose base is no longer the account's), step 3 moves the row
 // to installed and the pointer to it (Finish). The host sets the ledger once per process, before
-// any connector loads; NewLogin fails closed without one, as without the effect gate.
+// any connector loads; NewLogin fails closed without one, as without the effect gate. The
+// account's locks are taken before the install's gate check, so no lease waits on a lock, and
+// steps 1 and 2 run under the install lease's context.
 
 package bridgev2
 
@@ -19,9 +21,19 @@ import (
 
 // LoginLedger is the host's install module.
 type LoginLedger interface {
-	// Begin is step 1, for the login's permit on ctx: it takes the account's lock (and the
-	// session's key locks), which the install keeps until Finish or Abort returns.
-	Begin(ctx context.Context, login *database.UserLogin) (LedgerInstall, error)
+	// Lock takes the account's lock and its session's key locks, in the one lock order, for the
+	// login's permit on ctx. It runs before the install's gate check, so no lease is held while it
+	// waits; it gives up at the grant's deadline.
+	Lock(ctx context.Context, login *database.UserLogin) (LedgerLock, error)
+}
+
+// LedgerLock is an install's locks, held until it finishes or aborts.
+type LedgerLock interface {
+	// Begin is step 1, under ctx, the install lease's context: refused if that context has ended
+	// (the grant's deadline, a fence's revocation). On an error it releases the locks.
+	Begin(ctx context.Context) (LedgerInstall, error)
+	// Release gives the locks up without beginning (the gate refused the install).
+	Release()
 }
 
 // LedgerInstall is one install between its steps.
@@ -58,10 +70,10 @@ func SetLoginLedger(l LoginLedger) {
 // LoginLedgerInstalled says whether the ledger is set.
 func LoginLedgerInstalled() bool { return loginLedger.Load() != nil }
 
-func loginLedgerBegin(ctx context.Context, login *database.UserLogin) (LedgerInstall, error) {
+func loginLedgerLock(ctx context.Context, login *database.UserLogin) (LedgerLock, error) {
 	box := loginLedger.Load()
 	if box == nil {
 		return nil, ErrLoginLedgerMissing
 	}
-	return box.ledger.Begin(ctx, login)
+	return box.ledger.Lock(ctx, login)
 }

@@ -573,3 +573,69 @@ func TestALoginHeldPastItsDeadlineIsRefusedAsExpired(t *testing.T) {
 		}
 	}
 }
+
+// holdAnInstallRetrying installs loginID with its step 3 failing (the trust service stopped), so
+// the install retries in the background, holding the account's locks and no lease, held at
+// ledger-retry-finish. It returns the install's login session.
+func (g *gatedHarness) holdAnInstallRetrying(loginID string) string {
+	g.t.Helper()
+	stalls := g.net.Stalls()
+	stalls.Hold("ledger-before-finish")
+	stalls.Hold("ledger-retry-finish")
+	session, step := g.beginLogin(testconnector.FlowUsername)
+	g.submit(session, step, map[string]string{"username": loginID}, nil)
+	waitUntil(g.t, "the first install at step 3", 10*time.Second, func() bool { return stalls.Reached("ledger-before-finish") > 0 })
+	g.trust.down.Store(true)
+	stalls.Release("ledger-before-finish")
+	waitUntil(g.t, "the first install retrying", 10*time.Second, func() bool { return stalls.Reached("ledger-retry-finish") > 0 })
+	g.trust.down.Store(false)
+	g.loginEnded(session, protocol.StepComplete)
+	return session
+}
+
+// An install that waits for its account's lock holds no lease while it waits (review repair,
+// P1): its grant's deadline ends the wait, and a fence lands at once and normally; when the
+// install holding the lock lets it go, the waiting one writes nothing (no step 1, no host
+// transaction).
+func TestAnInstallWaitingForItsAccountsLockHoldsNoLease(t *testing.T) {
+	for _, ending := range []string{"expired", "fenced"} {
+		t.Run(ending, func(t *testing.T) {
+			shortLedger(t, 200*time.Millisecond)
+			g := startGated(t)
+			g.t = t
+			loginID := "contended-" + ending
+			first := g.holdAnInstallRetrying(loginID)
+			var mod func(h, c map[string]any)
+			if ending == "expired" {
+				mod = func(_, c map[string]any) { c["exp"] = c["iat"].(int64) + 3 }
+			}
+			second, step := g.beginLogin(testconnector.FlowUsername)
+			g.submit(second, step, map[string]string{"username": loginID}, mod)
+			waitUntil(t, "the second login at its install", 10*time.Second, func() bool { return g.row(second).State == trust.LedgerCrossed })
+			time.Sleep(500 * time.Millisecond)
+			if ending == "fenced" {
+				g.trust.fenced.Store(true)
+				waitUntil(t, "the fence", 5*time.Second, func() bool { s, _ := effect.Process().Fence.State(effect.HostScope); return s == effect.Fenced })
+				time.Sleep(effect.AckLimit + time.Second)
+				if _, stuck := effect.Process().Fence.State(effect.HostScope); stuck {
+					t.Fatal("a fence over an install waiting for its account's lock left the scope stuck")
+				}
+			} else {
+				time.Sleep(4 * time.Second)
+			}
+			g.net.Stalls().Release("ledger-retry-finish")
+			waitUntil(t, "the first install's step 3", 10*time.Second, func() bool { return g.row(first).State == trust.LedgerInstalled })
+			g.loginEnded(second, protocol.StepError)
+			time.Sleep(500 * time.Millisecond)
+			if r := g.row(second); r.LoginID != "" || r.State == trust.LedgerInstalling || r.State == trust.LedgerInstalled {
+				t.Fatalf("the waiting install began after the lock: %+v", r)
+			}
+			if row, _ := g.host.Store.LedgerRow(context.Background(), ledgerNet, loginID, store.LedgerKindAccount); row != g.row(first).ID {
+				t.Fatalf("the host row names %s, not the first install's row", row)
+			}
+			if ending == "fenced" {
+				g.trust.fenced.Store(false)
+			}
+		})
+	}
+}

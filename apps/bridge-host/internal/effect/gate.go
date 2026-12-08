@@ -322,11 +322,12 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 		return ctx, nil, g.refuse(site, CodeFenced, p)
 	}
 	leaseCtx, cancel := context.WithCancel(ctx)
-	// A login effect's lease ends at its grant's deadline (3c-2): a state-changing step whose
-	// answer never comes is cut off there, and the login settles unknown. Only the lease's
+	// A login effect's and an install's lease end at the grant's deadline (3c-2): a state-changing
+	// step whose answer never comes is cut off there, and the login settles unknown; an install
+	// whose lease has ended writes nothing more. Only the lease's
 	// context has it, never the caller's, so a check made after the deadline is still refused for
 	// it (expired), not for a trust read that couldn't start.
-	if site.class == ClassLogin && p != nil && p.GrantExp > 0 && cfg.Authority != nil {
+	if (site.class == ClassLogin || site.class == ClassInstall) && p != nil && p.GrantExp > 0 && cfg.Authority != nil {
 		withDeadline, stop := context.WithDeadline(leaseCtx, time.Unix(p.GrantExp, 0))
 		revoke := cancel
 		leaseCtx, cancel = withDeadline, func() { stop(); revoke() }

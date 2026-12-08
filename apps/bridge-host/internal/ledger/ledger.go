@@ -264,13 +264,14 @@ func (l *Ledger) SettleLogin(ctx context.Context, session string) error {
 	return err
 }
 
-// Begin is step 1 of an install (bridgev2.LoginLedger): under the account's lock and its keys'
-// locks, in the one order, the login's row goes installing with its base. The connector names
-// the session on ctx (effect.WithInstallSession); an install without one is refused.
-func (l *Ledger) Begin(ctx context.Context, login *database.UserLogin) (bridgev2.LedgerInstall, error) {
+// Lock takes an install's locks (bridgev2.LoginLedger): the account's and its session's keys',
+// in the one order, before the install's gate check, so no lease is held while it waits. It gives
+// up at the login's grant deadline (an install past it would be refused anyway). The connector
+// names the session on ctx (effect.WithInstallSession); an install without one is refused.
+func (l *Ledger) Lock(ctx context.Context, login *database.UserLogin) (bridgev2.LedgerLock, error) {
 	cfg, st := l.config(), l.state()
 	if !cfg.Enabled {
-		return noInstall{}, nil
+		return noLock{}, nil
 	}
 	p := effect.Resolve(ctx)
 	if p == nil || p.LoginSession == "" {
@@ -284,9 +285,20 @@ func (l *Ledger) Begin(ctx context.Context, login *database.UserLogin) (bridgev2
 	if raw, ok := st.rows.Load(p.LoginSession); ok {
 		keys = append(keys, raw.(*trust.LedgerRow).Keys()...)
 	}
-	unlock, err := st.locks.Acquire(ctx, AccountLock(cfg.Network, string(login.ID)), cfg.Network, keys)
+	waitCtx := ctx
+	if p.GrantExp > 0 {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithDeadline(ctx, time.Unix(p.GrantExp, 0))
+		defer cancel()
+	}
+	unlock, err := st.locks.Acquire(waitCtx, AccountLock(cfg.Network, string(login.ID)), cfg.Network, keys)
 	if err != nil {
-		return nil, err
+		cfg.Log.Info().Str("command_id", p.CommandID).Msg("An install gave up waiting for its account's lock")
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			// Its grant's deadline passed: refused for that, as the gate would refuse it.
+			return nil, fmt.Errorf("ledger: waiting for the account's lock: %w", &effect.Refusal{Code: effect.CodeExpired, Site: "bridgev2/install"})
+		}
+		return nil, fmt.Errorf("ledger: waiting for the account's lock: %w", err)
 	}
 	token := new(byte)
 	st.inflight.Store(token, string(login.ID))
@@ -294,26 +306,70 @@ func (l *Ledger) Begin(ctx context.Context, login *database.UserLogin) (bridgev2
 	// reconciler running meanwhile leaves its row alone.
 	sessionKey := "session:" + p.LoginSession
 	st.busy.Store(sessionKey, struct{}{})
+	var once sync.Once
 	release := func() {
-		st.busy.Delete(sessionKey)
-		st.inflight.Delete(token)
-		unlock()
+		once.Do(func() {
+			st.busy.Delete(sessionKey)
+			st.inflight.Delete(token)
+			unlock()
+		})
 	}
-	cfg.stall(ctx, "ledger-before-begin")
-	row, err := l.write(context.WithoutCancel(ctx), "install-begin", trust.LedgerRequest{UserID: p.UserID, Network: cfg.Network,
-		Session: p.LoginSession, CommandID: p.CommandID, Deadline: deadlineOf(p), LoginID: string(login.ID), Origin: sess.Origin,
+	return &held{l: l, st: st, cfg: cfg, p: p, sess: sess, loginID: string(login.ID), release: release}, nil
+}
+
+// held is an install's locks, between Lock and Begin.
+type held struct {
+	l       *Ledger
+	st      *state
+	cfg     *Config
+	p       *effect.Permit
+	sess    effect.InstallSession
+	loginID string
+	release func()
+}
+
+func (h *held) Release() { h.release() }
+
+// errLeaseEnded is an install whose lease ended (its grant's deadline, or a fence's revocation)
+// before it wrote.
+var errLeaseEnded = errors.New("ledger: the install's lease has ended")
+
+// Begin is step 1 of an install, under the install lease's context (leaseCtx): refused, writing
+// nothing, once that context has ended; the row goes installing with its base. Should the lease
+// end while step 1 is answered, the install settles as one that never committed.
+func (h *held) Begin(leaseCtx context.Context) (bridgev2.LedgerInstall, error) {
+	cfg, st, p, sess := h.cfg, h.st, h.p, h.sess
+	cfg.stall(leaseCtx, "ledger-before-begin")
+	if leaseCtx.Err() != nil {
+		h.release()
+		cfg.Log.Info().Str("command_id", p.CommandID).Msg("An install's lease ended before its first step; nothing written")
+		return nil, errLeaseEnded
+	}
+	row, err := h.l.write(context.WithoutCancel(leaseCtx), "install-begin", trust.LedgerRequest{UserID: p.UserID, Network: cfg.Network,
+		Session: p.LoginSession, CommandID: p.CommandID, Deadline: deadlineOf(p), LoginID: h.loginID, Origin: sess.Origin,
 		Installed: &trust.EntrySpec{Kind: sess.Kind, Step: "install", Policy: sess.Policy, Identity: sess.Identity}})
 	if err != nil {
-		release()
+		h.release()
 		cfg.Log.Warn().Str("code", trust.LedgerCode(err)).Str("command_id", p.CommandID).Msg("An install's first step was refused")
 		return nil, fmt.Errorf("ledger: step 1: %w", err)
 	}
 	st.busy.Store(row.ID, struct{}{})
 	st.rows.Delete(p.LoginSession)
 	cfg.Log.Info().Str("row", row.ID).Str("base", row.Base.Row).Msg("Install: the ledger row is installing")
-	cfg.stall(ctx, "ledger-after-begin")
-	return &install{l: l, st: st, cfg: cfg, row: row, userID: p.UserID, loginID: string(login.ID), material: sess.Material, release: release}, nil
+	inst := &install{l: h.l, st: st, cfg: cfg, row: row, userID: p.UserID, loginID: h.loginID, material: sess.Material,
+		release: h.release, leaseCtx: leaseCtx}
+	cfg.stall(leaseCtx, "ledger-after-begin")
+	if leaseCtx.Err() != nil {
+		inst.Abort(context.WithoutCancel(leaseCtx))
+		return nil, errLeaseEnded
+	}
+	return inst, nil
 }
+
+type noLock struct{}
+
+func (noLock) Begin(context.Context) (bridgev2.LedgerInstall, error) { return noInstall{}, nil }
+func (noLock) Release()                                              {}
 
 type noInstall struct{}
 
@@ -330,6 +386,8 @@ type install struct {
 	loginID  string
 	material []byte
 	release  func()
+	// leaseCtx is the install lease's context: step 2 is refused once it has ended.
+	leaseCtx context.Context
 }
 
 // SessionMaterial is the kind an install's own session is kept under.
@@ -340,6 +398,10 @@ const SessionMaterial = "session"
 // keyed by the row.
 func (i *install) Commit(ctx context.Context) error {
 	i.cfg.stall(ctx, "ledger-before-commit")
+	if i.leaseCtx != nil && i.leaseCtx.Err() != nil {
+		i.cfg.Log.Info().Str("row", i.row.ID).Msg("An install's lease ended before its host transaction; rolled back")
+		return errLeaseEnded
+	}
 	if err := i.cfg.Store.CommitLedgerRow(ctx, i.cfg.Network, i.loginID, store.LedgerKindAccount, i.row.ID, i.row.Base.Row, i.row.Generation); err != nil {
 		return err
 	}
@@ -363,6 +425,8 @@ func (i *install) Finish(ctx context.Context) {
 		ticker := time.NewTicker(RetryEvery)
 		defer ticker.Stop()
 		for range ticker.C {
+			// A test seam: hold a retrying install here (it holds its locks, no lease).
+			i.cfg.stall(context.Background(), "ledger-retry-finish")
 			if i.finish(context.Background()) {
 				return
 			}

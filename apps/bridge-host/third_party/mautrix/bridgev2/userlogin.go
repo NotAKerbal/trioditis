@@ -199,20 +199,27 @@ func (user *User) NewLogin(ctx context.Context, data *database.UserLogin, params
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// Trioditis: the one install point every network's login calls checks the login's permit
-	// before writing the account, and its lease covers the account's write.
-	if _, lease, err := effectCheck(ctx, effectSiteInstall, EffectAt{}); err != nil {
-		return nil, fmt.Errorf("the account's install was refused: %w", err)
-	} else {
-		defer lease.End()
-	}
-	// Trioditis: step 1 of the install commit (3c-2), before anything is written; an install
+	// Trioditis: the install commit (3c-2). The account's and its session's locks come first,
+	// with no lease held while waiting for them; then the one install point every network's login
+	// calls checks the login's permit, and its lease (which ends at the grant's deadline, or when a
+	// fence revokes it) covers step 1 and step 2, which run under the lease's context. An install
 	// that doesn't commit settles, and one that does is finished (step 3) once cacheLock is
 	// released, since cacheLock never waits on the trust service.
-	inst, err := loginLedgerBegin(ctx, data)
+	lock, err := loginLedgerLock(ctx, data)
 	if err != nil {
 		return nil, fmt.Errorf("the account's install was refused: %w", err)
 	}
+	leaseCtx, lease, err := effectCheck(ctx, effectSiteInstall, EffectAt{})
+	if err != nil {
+		lock.Release()
+		return nil, fmt.Errorf("the account's install was refused: %w", err)
+	}
+	defer lease.End()
+	inst, err := lock.Begin(leaseCtx)
+	if err != nil {
+		return nil, fmt.Errorf("the account's install was refused: %w", err)
+	}
+	ctx = leaseCtx
 	ul, err := user.newLogin(ctx, data, params, inst)
 	if err != nil {
 		inst.Abort(context.WithoutCancel(ctx))
