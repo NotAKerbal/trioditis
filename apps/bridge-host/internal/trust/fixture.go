@@ -5,6 +5,8 @@ package trust
 import (
 	"context"
 	"errors"
+	"fmt"
+	"time"
 )
 
 // Fixture-only moves of a binding (built with -tags fixture, as only test images are): the
@@ -69,4 +71,45 @@ func (s *Store) FixturePinEpoch(ctx context.Context, userID string, delta int64)
 		return ErrUnbound
 	}
 	return nil
+}
+
+// FixturePlant makes n of a person's ledger rows on a network, each a login that crossed four
+// state-changing steps and settled unknown (the check stack's bounded receipts and its targeting
+// of another network's row, 3c-2b). Their sessions are named by prefix and index.
+func (s *Store) FixturePlant(ctx context.Context, iss, userID, network, prefix string, n int) ([]string, error) {
+	b, err := s.ForUser(ctx, iss, userID)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for i := range n {
+		session := fmt.Sprintf("%s-%04d", prefix, i)
+		e := LoginEffect{Iss: b.Iss, Sub: b.Sub, UserID: userID, Network: network, Session: session,
+			CommandID: "cmd-" + session, Deadline: time.Now().Add(time.Minute).UnixMilli()}
+		for _, spec := range []EntrySpec{
+			{Kind: "fixture-session", Step: "fixture/login-step", Policy: PolicyConfirmed},
+			{Kind: "fixture-key", Step: "fixture/login-key", Policy: PolicyConfirmed},
+			{Kind: "fixture-secret", Step: "fixture/login-secret", Policy: PolicyBestEffort},
+			{Kind: "fixture-pin", Step: "fixture/login-pin", Policy: PolicyManual},
+		} {
+			e.Cross = &spec
+			if _, err = s.RecordLoginEffect(ctx, e); err != nil {
+				return nil, err
+			}
+		}
+		r, err := s.SettleLogin(ctx, network, session)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, r.ID)
+	}
+	return ids, nil
+}
+
+// FixtureAge moves a row's pending-since back by seconds (the operator's 15-minute alert, without
+// waiting 15 minutes).
+func (s *Store) FixtureAge(ctx context.Context, row string, seconds int64) error {
+	_, err := s.db.Exec(ctx, `UPDATE trust_ledger_row SET pending_since = pending_since - $2 WHERE id=$1 AND pending_since > 0`,
+		row, seconds*1000)
+	return err
 }
