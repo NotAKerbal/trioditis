@@ -33,8 +33,18 @@ import (
 
 // Config is a module's census.
 type Config struct {
-	// Targets are the packages whose ways out and site calls are checked (go list patterns).
+	// Targets are the packages a network's build starts from (go list patterns). Their ways out
+	// and site calls are checked, and so are those of every package in their dependency closure
+	// that belongs to one of Modules (a helper package imported from a target, a fork's other
+	// packages): a way out moved into an imported package is still found.
 	Targets []string `json:"targets"`
+	// Modules are the module paths analyzed in full where the targets reach them: this module,
+	// the vendored forks, the test module.
+	Modules []string `json:"modules"`
+	// Dependencies are the closure's other modules, each with the reason it needn't be analyzed
+	// here. Every non-standard module the targets reach must be in Modules or here (a module
+	// neither lists fails), and an entry the closure doesn't reach fails as stale.
+	Dependencies []Dependency `json:"dependencies,omitempty"`
 	// LinkRoots are the binaries (go list patterns) whose linked packages must have every hook
 	// set.
 	LinkRoots []string `json:"linkRoots"`
@@ -54,6 +64,12 @@ type Config struct {
 	TableSites map[string]string `json:"-"`
 	// Env is added to go list's environment.
 	Env []string `json:"-"`
+}
+
+// Dependency is a module of the closure the census doesn't analyze, and why.
+type Dependency struct {
+	Module string `json:"module"`
+	Reason string `json:"reason"`
 }
 
 // Transport is one way out: the function it is in, its kind (http-client, default-client,
@@ -97,6 +113,7 @@ type listed struct {
 	Export     string
 	Standard   bool
 	DepOnly    bool
+	Module     *struct{ Path string }
 	Error      *struct{ Err string }
 }
 
@@ -161,12 +178,45 @@ func Run(dir string, cfg Config) ([]Finding, *Observed, error) {
 	}
 	a := &analysis{cfg: cfg, fset: token.NewFileSet(), pkgs: map[string]*listed{}, typed: map[string]*typedPkg{},
 		sites: map[types.Object]string{}, classes: map[string]string{}, observed: Observed{Sites: map[string]string{}}}
+	// The packages analyzed: the targets, and every package of the closure in Modules. Every
+	// other non-standard module of the closure must be listed as a Dependency.
 	var targetPaths []string
+	reached := map[string]bool{}
 	for _, p := range targets {
 		a.pkgs[p.ImportPath] = p
-		if !p.DepOnly {
-			targetPaths = append(targetPaths, p.ImportPath)
+		module := ""
+		if p.Module != nil {
+			module = p.Module.Path
 		}
+		switch {
+		case !p.DepOnly:
+			targetPaths = append(targetPaths, p.ImportPath)
+		case p.Standard || p.ImportPath == cfg.EffectPkg:
+		case contains(cfg.Modules, module):
+			targetPaths = append(targetPaths, p.ImportPath)
+		default:
+			reached[module] = true
+		}
+	}
+	listedDeps := map[string]bool{}
+	for _, d := range cfg.Dependencies {
+		listedDeps[d.Module] = true
+		if d.Reason == "" {
+			a.find("dependency", d.Module, "listed with no reason")
+		}
+		if !reached[d.Module] {
+			a.find("stale", d.Module, "the census lists a dependency the targets don't reach")
+		}
+	}
+	var unlisted []string
+	for module := range reached {
+		if !listedDeps[module] {
+			unlisted = append(unlisted, module)
+		}
+	}
+	sort.Strings(unlisted)
+	for _, module := range unlisted {
+		a.find("dependency", module, "a module the targets reach that the census neither analyzes nor lists")
 	}
 	effects, err := goList(dir, cfg.Env, cfg.Tags, cfg.EffectPkg)
 	if err != nil {

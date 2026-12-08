@@ -3,6 +3,9 @@
     "./lib",
     "./fork"
   ],
+  "modules": [
+    "census.invalid/fx"
+  ],
   "linkRoots": [
     "./cmd/host"
   ],

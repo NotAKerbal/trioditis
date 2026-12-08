@@ -4,6 +4,101 @@
     "maunium.net/go/mautrix/bridgev2",
     "trioditis.invalid/hooked"
   ],
+  "modules": [
+    "github.com/NotAKerbal/trioditis/apps/bridge-host",
+    "maunium.net/go/mautrix",
+    "trioditis.invalid/hooked"
+  ],
+  "dependencies": [
+    {
+      "module": "go.mau.fi/util",
+      "reason": "mautrix utilities (dbutil for the host database, exhttp client settings, logging, JSON): its client settings make no connection; a connector client built from them is a way out where it is built"
+    },
+    {
+      "module": "github.com/coder/websocket",
+      "reason": "a websocket library: its Dial runs only where a caller dials (in this closure, mautrix appservice's StartWebsocket, listed above), which is the way out audited"
+    },
+    {
+      "module": "golang.org/x/net",
+      "reason": "HTTP/2 framing, proxies, IDNA, HTML: reached only through a net/http client or a caller's dial, each audited where made"
+    },
+    {
+      "module": "golang.org/x/crypto",
+      "reason": "a library with no connection of its own toward a provider: the census audits the packages that open one (an http.Client made, a dial, a write) where they are built and called"
+    },
+    {
+      "module": "golang.org/x/sys",
+      "reason": "a library with no connection of its own toward a provider: the census audits the packages that open one (an http.Client made, a dial, a write) where they are built and called"
+    },
+    {
+      "module": "golang.org/x/text",
+      "reason": "a library with no connection of its own toward a provider: the census audits the packages that open one (an http.Client made, a dial, a write) where they are built and called"
+    },
+    {
+      "module": "golang.org/x/exp",
+      "reason": "a library with no connection of its own toward a provider: the census audits the packages that open one (an http.Client made, a dial, a write) where they are built and called"
+    },
+    {
+      "module": "github.com/rs/zerolog",
+      "reason": "logging; writes to the process's own output only"
+    },
+    {
+      "module": "gopkg.in/natefinch/lumberjack.v2",
+      "reason": "log file rotation; local files only"
+    },
+    {
+      "module": "go.mau.fi/zeroconfig",
+      "reason": "logging configuration; local output only"
+    },
+    {
+      "module": "github.com/coreos/go-systemd/v22",
+      "reason": "systemd journal and notify sockets on the host itself; never a provider"
+    },
+    {
+      "module": "gopkg.in/yaml.v3",
+      "reason": "a library with no connection of its own toward a provider: the census audits the packages that open one (an http.Client made, a dial, a write) where they are built and called"
+    },
+    {
+      "module": "github.com/yuin/goldmark",
+      "reason": "a library with no connection of its own toward a provider: the census audits the packages that open one (an http.Client made, a dial, a write) where they are built and called"
+    },
+    {
+      "module": "github.com/tidwall/gjson",
+      "reason": "a library with no connection of its own toward a provider: the census audits the packages that open one (an http.Client made, a dial, a write) where they are built and called"
+    },
+    {
+      "module": "github.com/tidwall/sjson",
+      "reason": "a library with no connection of its own toward a provider: the census audits the packages that open one (an http.Client made, a dial, a write) where they are built and called"
+    },
+    {
+      "module": "github.com/tidwall/match",
+      "reason": "a library with no connection of its own toward a provider: the census audits the packages that open one (an http.Client made, a dial, a write) where they are built and called"
+    },
+    {
+      "module": "github.com/tidwall/pretty",
+      "reason": "a library with no connection of its own toward a provider: the census audits the packages that open one (an http.Client made, a dial, a write) where they are built and called"
+    },
+    {
+      "module": "github.com/rs/xid",
+      "reason": "a library with no connection of its own toward a provider: the census audits the packages that open one (an http.Client made, a dial, a write) where they are built and called"
+    },
+    {
+      "module": "github.com/petermattis/goid",
+      "reason": "a library with no connection of its own toward a provider: the census audits the packages that open one (an http.Client made, a dial, a write) where they are built and called"
+    },
+    {
+      "module": "github.com/mattn/go-isatty",
+      "reason": "a library with no connection of its own toward a provider: the census audits the packages that open one (an http.Client made, a dial, a write) where they are built and called"
+    },
+    {
+      "module": "github.com/mattn/go-colorable",
+      "reason": "a library with no connection of its own toward a provider: the census audits the packages that open one (an http.Client made, a dial, a write) where they are built and called"
+    },
+    {
+      "module": "filippo.io/edwards25519",
+      "reason": "a library with no connection of its own toward a provider: the census audits the packages that open one (an http.Client made, a dial, a write) where they are built and called"
+    }
+  ],
   "linkRoots": [
     "./cmd/bridge-host"
   ],
@@ -89,6 +184,116 @@
       "kind": "client-do",
       "gate": "trioditis.invalid/hooked.effectTransport",
       "via": "(*trioditis.invalid/hooked.Client).client"
+    },
+    {
+      "func": "maunium.net/go/mautrix.DiscoverClientAPI",
+      "kind": "http-client",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "maunium.net/go/mautrix.DiscoverClientAPIWithClient",
+      "kind": "client-do",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "(*maunium.net/go/mautrix.Client).executeCompiledRequest",
+      "kind": "client-do",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "(*maunium.net/go/mautrix.Client).UploadLink",
+      "kind": "client-do",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "(*maunium.net/go/mautrix.Client).tryUploadMediaToURL",
+      "kind": "default-client",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "(*maunium.net/go/mautrix.Client).tryUploadMediaToURL",
+      "kind": "client-do",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "maunium.net/go/mautrix.NewClient",
+      "kind": "http-client",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "maunium.net/go/mautrix/appservice.Create",
+      "kind": "http-client",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "(*maunium.net/go/mautrix/appservice.AppService).SetHomeserverURL",
+      "kind": "http-client",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "(*maunium.net/go/mautrix/appservice.AppService).SetHomeserverURL",
+      "kind": "dial",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "(*maunium.net/go/mautrix/appservice.AppService).SetMaxConnections",
+      "kind": "default-transport",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "(*maunium.net/go/mautrix/appservice.AppService).NewExternalMautrixClient",
+      "kind": "http-client",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "(*maunium.net/go/mautrix/appservice.AppService).StartWebsocket",
+      "kind": "dial",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "(*maunium.net/go/mautrix/bridgev2/status.BridgeState).SendHTTP",
+      "kind": "client-do",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "(*maunium.net/go/mautrix/bridgev2/status.BridgeState).SendHTTP",
+      "kind": "default-client",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "(*maunium.net/go/mautrix/bridgev2/status.CheckpointsJSON).SendHTTP",
+      "kind": "default-client",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "(*maunium.net/go/mautrix/bridgev2/status.CheckpointsJSON).SendHTTP",
+      "kind": "client-do",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "maunium.net/go/mautrix/federation.NewClient",
+      "kind": "http-client",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "(*maunium.net/go/mautrix/federation.Client).MakeFullRequest",
+      "kind": "client-do",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "(*maunium.net/go/mautrix/federation.Client).downloadMediaRedirect",
+      "kind": "client-do",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "maunium.net/go/mautrix/federation.ResolveServerName",
+      "kind": "default-client",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
+    },
+    {
+      "func": "maunium.net/go/mautrix/federation.RequestWellKnown",
+      "kind": "client-do",
+      "reason": "the Matrix side of mautrix (its client, appservice, federation and bridge-status HTTP): the bridge host runs bridgev2 with its own Matrix connector (internal/connector) and no homeserver, and neither bridgev2 nor the host builds or calls this; bridgev2 imports these packages for their types"
     }
   ],
   "calls": [

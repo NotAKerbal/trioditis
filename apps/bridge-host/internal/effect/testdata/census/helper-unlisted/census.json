@@ -1,0 +1,80 @@
+{
+  "targets": [
+    "./lib",
+    "./fork"
+  ],
+  "modules": [
+    "census.invalid/fx"
+  ],
+  "linkRoots": [
+    "./cmd/host"
+  ],
+  "effectPkg": "census.invalid/fx/effect",
+  "transports": [
+    {
+      "func": "census.invalid/fx/lib.Connect",
+      "kind": "dial",
+      "gate": "census.invalid/fx/effect.Dial"
+    },
+    {
+      "func": "census.invalid/fx/lib.Connect",
+      "kind": "http-client",
+      "gate": "census.invalid/fx/effect.Transport"
+    },
+    {
+      "func": "census.invalid/fx/lib.Connect",
+      "kind": "default-transport",
+      "reason": "the base under the gated transport"
+    },
+    {
+      "func": "(*census.invalid/fx/lib.Client).write",
+      "kind": "conn-write",
+      "gate": "census.invalid/fx/effect.Check"
+    },
+    {
+      "func": "(*census.invalid/fx/lib.Client).Upload",
+      "kind": "client-do",
+      "gate": "census.invalid/fx/effect.Transport",
+      "via": "census.invalid/fx/lib.Connect"
+    },
+    {
+      "func": "census.invalid/fx/fork.Ping",
+      "kind": "conn-write",
+      "gate": "census.invalid/fx/fork.effectCheck"
+    }
+  ],
+  "calls": [
+    {
+      "caller": "census.invalid/fx/lib.Connect",
+      "callee": "census.invalid/fx/effect.Dial",
+      "site": "fx/dial"
+    },
+    {
+      "caller": "(*census.invalid/fx/lib.Client).Send",
+      "callee": "(*census.invalid/fx/lib.Client).write",
+      "site": "fx/send"
+    },
+    {
+      "caller": "(*census.invalid/fx/lib.Client).MarkRead",
+      "callee": "(*census.invalid/fx/lib.Client).write",
+      "site": "fx/read"
+    },
+    {
+      "caller": "(*census.invalid/fx/lib.Client).Task",
+      "callee": "(*census.invalid/fx/lib.Client).ExecuteTasks",
+      "site": "fx/task"
+    },
+    {
+      "caller": "census.invalid/fx/fork.Ping",
+      "callee": "census.invalid/fx/fork.effectCheck",
+      "site": "fx/fork-frame"
+    }
+  ],
+  "registry": {
+    "fx/dial": "read",
+    "fx/send": "act",
+    "fx/read": "ambient",
+    "fx/task": "act",
+    "fx/fork-frame": "read"
+  }
+}
