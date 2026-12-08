@@ -28,10 +28,42 @@ var (
 	ErrTrustUnavailable = errors.New("effect: the trust service or files didn't answer")
 )
 
+// ErrLedger is an account whose two stores don't agree (3c-2): the host's ledger row for it
+// isn't the account pointer's installed row, or a row is installing for it. It acts for no one.
+var ErrLedger = errors.New("effect: the account's ledger rows don't agree")
+
 // Authority is core mode's source of truth: the person's binding, the trust files and the
-// fence, uncached.
+// fence, uncached. loginID, when not empty, is the account an effect acts for (its network login
+// ID): the Authority then also checks, in the same read, that the account's stores agree, and
+// answers ErrLedger when they don't.
 type Authority interface {
-	State(ctx context.Context, userID string) (*TrustState, error)
+	State(ctx context.Context, userID, loginID string) (*TrustState, error)
+}
+
+// Logins is the provider-state ledger's side of the gate (3c-2): a login's effect is recorded
+// before its bytes leave, the row made at its first, and a state-changing step's crossing
+// record (its entry, with the identity the connector put on the context, if any) durable when
+// Effect returns. A login whose row has settled is refused, so nothing of it leaves again.
+type Logins interface {
+	Effect(ctx context.Context, p *Permit, site Site, change *Change, identity string) error
+	// Material keeps a login's secret cleanup material (a key it made, before the step that
+	// registers it leaves) in the host's database, keyed by the login's ledger row.
+	Material(ctx context.Context, p *Permit, kind string, secret []byte) error
+}
+
+// KeepMaterial keeps a login's secret cleanup material, under the permit ctx carries, before
+// the step it is for leaves (3c-2): a fork's patch keeps what upstream deletes after a failed
+// write. Outside core mode on a gated network there is no ledger, and nothing is kept.
+func KeepMaterial(ctx context.Context, kind string, secret []byte) error {
+	cfg := process.config()
+	if cfg.Logins == nil {
+		return nil
+	}
+	p := Resolve(ctx)
+	if p == nil || p.LoginSession == "" {
+		return ErrRefused
+	}
+	return cfg.Logins.Material(ctx, p, kind, secret)
 }
 
 // Crossings is the host's durable record of sends that may have crossed (gap 4). Cross runs
@@ -48,6 +80,8 @@ type Crossings interface {
 type Config struct {
 	Authority Authority
 	Crossings Crossings
+	// Logins is the ledger's record of login effects (core mode on a gated network).
+	Logins Logins
 	// Resolve finds the permit of a context the host didn't make (bridgev2's own handler
 	// context for a Matrix event), when it carries none.
 	Resolve func(ctx context.Context) *Permit
@@ -196,13 +230,21 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 	}
 
 	// Core mode: the binding, the trust files and the fence, fresh; the epochs and key version
-	// the permit was admitted under; the grant's deadline.
+	// the permit was admitted under; the grant's deadline. An account's own session (every
+	// class but a login's and an install's, which act for no account yet) is fenced until both
+	// its stores agree (3c-2).
 	if cfg.Authority != nil {
 		if userID == "" {
 			return ctx, nil, g.refuse(site, CodeNoAccount, p)
 		}
-		state, err := cfg.Authority.State(ctx, userID)
+		account := loginID
+		if site.class == ClassLogin || site.class == ClassInstall {
+			account = ""
+		}
+		state, err := cfg.Authority.State(ctx, userID, account)
 		switch {
+		case errors.Is(err, ErrLedger):
+			return ctx, nil, g.refuse(site, CodeLedger, p)
 		case errors.Is(err, ErrUnbound):
 			return ctx, nil, g.refuse(site, CodeUnbound, p)
 		case err != nil:
@@ -226,6 +268,22 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 	// every path that lets it through, a joined lease's included (review repair: a send reached
 	// beneath a live read or dial lease must cross like any other).
 	crosses := p != nil && p.SendID != "" && site.class == ClassAct && cfg.Crossings != nil
+	// A login's effect is the ledger's (3c-2): recorded, and for a state-changing step crossed,
+	// durably, before anything leaves; a login whose row has settled is refused.
+	logs := p != nil && p.LoginSession != "" && site.class == ClassLogin && cfg.Logins != nil
+	record := func(ctx context.Context) error {
+		if crosses {
+			if err := cfg.Crossings.Cross(ctx, p); err != nil {
+				return &Refusal{Code: CodeCrossing, Site: site.name}
+			}
+		}
+		if logs {
+			if err := cfg.Logins.Effect(ctx, p, site, entry.Changes, IdentityFrom(ctx)); err != nil {
+				return &Refusal{Code: CodeLedger, Site: site.name}
+			}
+		}
+		return nil
+	}
 
 	// Under a live lease: join it (every check above ran; no second lease).
 	if parent := leaseFrom(ctx); parent != nil {
@@ -236,12 +294,12 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 			if !parent.open() {
 				return ctx, nil, g.refuse(site, CodeFenced, p)
 			}
-			if crosses {
-				if err := cfg.Crossings.Cross(ctx, p); err != nil {
+			if crosses || logs {
+				if err := record(ctx); err != nil {
 					if parent.Revoked() {
 						return ctx, nil, g.refuse(site, CodeRevoked, p)
 					}
-					return ctx, nil, g.refuse(site, CodeCrossing, p)
+					return ctx, nil, g.refuse(site, CodeOf(err), p)
 				}
 				// Revoked or fenced while the record was written: nothing leaves.
 				if parent.Revoked() || !parent.Live() {
@@ -269,14 +327,14 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 	lease.mu.Unlock()
 	leaseCtx = context.WithValue(leaseCtx, leaseKey, lease)
 
-	if crosses {
-		if err := cfg.Crossings.Cross(leaseCtx, p); err != nil {
+	if crosses || logs {
+		if err := record(leaseCtx); err != nil {
 			lease.End()
 			cancel()
 			if lease.Revoked() {
 				return ctx, nil, g.refuse(site, CodeRevoked, p)
 			}
-			return ctx, nil, g.refuse(site, CodeCrossing, p)
+			return ctx, nil, g.refuse(site, CodeOf(err), p)
 		}
 	}
 	// Revoked while the record was written: nothing leaves.

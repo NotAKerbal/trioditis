@@ -1,0 +1,67 @@
+// Trioditis: the install commit's hook in this package (ADR 0016 of the v2 repository, phase 3
+// slice 3c-2). An account lives in the host's database (user_login) and its row in the trust
+// service's provider-state ledger, so an install is one commit across two stores, ordered by
+// the account's pointer: step 1 moves the ledger row to installing (Begin), step 2 writes
+// user_login and the host's trioditis_login_ledger row in one database transaction (Commit runs
+// inside it, and refuses an install whose base is no longer the account's), step 3 moves the row
+// to installed and the pointer to it (Finish). The host sets the ledger once per process, before
+// any connector loads; NewLogin fails closed without one, as without the effect gate.
+
+package bridgev2
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+
+	"maunium.net/go/mautrix/bridgev2/database"
+)
+
+// LoginLedger is the host's install module.
+type LoginLedger interface {
+	// Begin is step 1, for the login's permit on ctx: it takes the account's lock (and the
+	// session's key locks), which the install keeps until Finish or Abort returns.
+	Begin(ctx context.Context, login *database.UserLogin) (LedgerInstall, error)
+}
+
+// LedgerInstall is one install between its steps.
+type LedgerInstall interface {
+	// Commit runs inside step 2's database transaction, before the user_login write: it
+	// refuses (rolling the transaction back) unless the account's host row still names the
+	// install's base, and writes the host row naming the install's ledger row.
+	Commit(ctx context.Context) error
+	// Finish is step 3, once the transaction has committed. It never fails the install: what
+	// doesn't land now is retried, and the account acts for no one until it does.
+	Finish(ctx context.Context)
+	// Abort settles an install that never committed (step 2 refused or failed, or NewLogin
+	// returned before it).
+	Abort(ctx context.Context)
+}
+
+// ErrLoginLedgerMissing is an install reached with no ledger set: nothing is written.
+var ErrLoginLedgerMissing = errors.New("bridgev2: no login ledger installed")
+
+type loginLedgerBox struct{ ledger LoginLedger }
+
+var loginLedger atomic.Pointer[loginLedgerBox]
+
+// SetLoginLedger sets the ledger, once. It panics on nil and on a second call.
+func SetLoginLedger(l LoginLedger) {
+	if l == nil {
+		panic("bridgev2: SetLoginLedger(nil)")
+	}
+	if !loginLedger.CompareAndSwap(nil, &loginLedgerBox{ledger: l}) {
+		panic("bridgev2: SetLoginLedger called twice")
+	}
+}
+
+// LoginLedgerInstalled says whether the ledger is set.
+func LoginLedgerInstalled() bool { return loginLedger.Load() != nil }
+
+func loginLedgerBegin(ctx context.Context, login *database.UserLogin) (LedgerInstall, error) {
+	box := loginLedger.Load()
+	if box == nil {
+		return nil, ErrLoginLedgerMissing
+	}
+	return box.ledger.Begin(ctx, login)
+}

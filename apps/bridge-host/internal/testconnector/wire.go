@@ -483,26 +483,31 @@ func (n *Network) upload(ctx context.Context, session string, data []byte) error
 	return nil
 }
 
-// loginStep posts a login step over HTTP, through the gated transport.
-func (n *Network) loginStep(ctx context.Context, session, step string) error {
+// loginStep posts a login step over HTTP, through the gated transport, and returns the
+// provider's answer (a step that makes a session names it).
+func (n *Network) loginStep(ctx context.Context, session, step string, body map[string]string) (map[string]string, error) {
 	if n.Provider == nil {
-		return nil
+		return nil, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.Provider.HTTP+"/login/"+step, nil)
+	data, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.Provider.HTTP+"/login/"+step, bytes.NewReader(data))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("X-Fixture-Session", session)
 	resp, err := n.httpClient().Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	_ = resp.Body.Close()
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("test connector: the login step was refused (%d)", resp.StatusCode)
+		return nil, fmt.Errorf("test connector: the login step was refused (%d)", resp.StatusCode)
 	}
-	return nil
+	var answer map[string]string
+	if err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&answer); err != nil {
+		return nil, fmt.Errorf("%w: %T", errAmbiguous, err)
+	}
+	return answer, nil
 }
 
 func (n *Network) httpClient() *http.Client {

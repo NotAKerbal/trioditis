@@ -1,0 +1,421 @@
+// Package ledger is a bridge host's side of the provider-state ledger (ADR 0016 of the v2
+// repository, phase 3 slice 3c-2): the install module bridgev2's NewLogin calls (ledger.Install's
+// three steps, as bridgev2.LoginLedger), the gate's record of login effects (effect.Logins), the
+// login's settling when it ends, a disconnect's, and the reconciler that leaves the host's
+// database and the trust store agreeing after a crash or a restore.
+//
+// It is enabled where the gate decides outcomes: core mode on a gated network. Elsewhere an
+// install writes no ledger row (as before 3c-2) and nothing here reaches the trust service.
+package ledger
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
+
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/seal"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/store"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trust"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trustclient"
+)
+
+// Trust is the trust service's ledger routes (trustclient.Client).
+type Trust interface {
+	Ledger(ctx context.Context, route string, req trust.LedgerRequest) (*trust.LedgerRow, error)
+	LedgerRows(ctx context.Context, network string, states ...string) ([]*trust.LedgerRow, error)
+}
+
+// Config is a host's ledger.
+type Config struct {
+	// Enabled: core mode on a gated network.
+	Enabled bool
+	// Network is the host's network (its bridge ID).
+	Network   string
+	Trust     Trust
+	Store     *store.Store
+	BridgeKey seal.PublicKey
+	// Stall holds an install at a named point (the fixture's test seam; nil elsewhere).
+	Stall func(ctx context.Context, point string)
+	Log   zerolog.Logger
+}
+
+// Timings. Variables so tests can shorten them.
+var (
+	// RetryEvery is how often an install's step 3 (or its abort), and the reconciler, try again
+	// once their quick retries are spent: the account stays fenced meanwhile.
+	RetryEvery = 30 * time.Second
+	// Attempts, FirstBackoff and MaxBackoff are the quick retries of one write: at most 5
+	// attempts in all, jittered, from 50 ms doubling to 1 s.
+	Attempts     = 5
+	FirstBackoff = 50 * time.Millisecond
+	MaxBackoff   = time.Second
+)
+
+// Ledger is the process's ledger: bridgev2's hook and the gate's Logins point at it, and each
+// host configures it as it starts.
+type Ledger struct {
+	cfg   atomic.Pointer[Config]
+	locks Locks
+	// rows is each login session's row as the trust service last answered (its keys, for the
+	// install's key locks).
+	rows sync.Map // session → *trust.LedgerRow
+	// busy is the rows an install of this process is between its steps for (the reconciler
+	// leaves them alone).
+	busy sync.Map // row ID → struct{}
+	// inflight is the accounts an install of this process holds the lock of (the reconciler
+	// leaves their host accounts alone).
+	inflight sync.Map // *install token → login ID
+	wg       sync.WaitGroup
+}
+
+var process = &Ledger{}
+
+// Process is the process's ledger.
+func Process() *Ledger { return process }
+
+var installOnce sync.Once
+
+// Install sets bridgev2's login ledger to the process's, once (the host calls it beside
+// effect.Install, before any connector loads).
+func Install() {
+	installOnce.Do(func() { bridgev2.SetLoginLedger(process) })
+}
+
+// Configure sets the host's ledger.
+func (l *Ledger) Configure(cfg Config) {
+	l.cfg.Store(&cfg)
+}
+
+// Wait waits for the background retries of this process's installs (a host's stop, in tests).
+func (l *Ledger) Wait() { l.wg.Wait() }
+
+func (l *Ledger) config() *Config {
+	if c := l.cfg.Load(); c != nil {
+		return c
+	}
+	return &Config{Log: zerolog.Nop()}
+}
+
+func (c *Config) stall(ctx context.Context, point string) {
+	if c.Stall != nil {
+		c.Stall(ctx, point)
+	}
+}
+
+// retryable is a write that may land on another try: the trust service not answering, or a
+// database's serialization failure or deadlock (40001, 40P01) or a busy SQLite.
+func retryable(err error) bool {
+	if errors.Is(err, trustclient.ErrUnavailable) {
+		return true
+	}
+	return store.Retryable(err)
+}
+
+// retry runs fn until it succeeds, fails for good, or Attempts are spent, with jittered backoff.
+// Each attempt reads afresh (fn does its own reads): nothing read before a failure is reused.
+func retry(ctx context.Context, fn func() error) error {
+	backoff := FirstBackoff
+	var err error
+	for attempt := 1; attempt <= Attempts; attempt++ {
+		if err = fn(); err == nil || !retryable(err) {
+			return err
+		}
+		if attempt == Attempts {
+			break
+		}
+		wait := backoff/2 + time.Duration(rand.Int64N(int64(backoff)))
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+		backoff = min(2*backoff, MaxBackoff)
+	}
+	return err
+}
+
+func (l *Ledger) write(ctx context.Context, route string, req trust.LedgerRequest) (*trust.LedgerRow, error) {
+	cfg := l.config()
+	var row *trust.LedgerRow
+	err := retry(ctx, func() error {
+		var err error
+		row, err = cfg.Trust.Ledger(ctx, route, req)
+		return err
+	})
+	if err != nil && retryable(err) {
+		cfg.Log.Warn().Str("route", route).Msg("A ledger write ran out of retries")
+	}
+	return row, err
+}
+
+func deadlineOf(p *effect.Permit) int64 {
+	if p.GrantExp > 0 {
+		return p.GrantExp * 1000
+	}
+	return time.Now().Add(time.Minute).UnixMilli()
+}
+
+// Effect is the gate's record of a login's effect (effect.Logins): the row made at the login's
+// first provider-facing effect, and a state-changing step's entry and crossing, durable when it
+// returns. A refusal (the row settled, another person's session) or a trust service that
+// doesn't answer refuses the effect.
+func (l *Ledger) Effect(ctx context.Context, p *effect.Permit, site effect.Site, change *effect.Change, identity string) error {
+	cfg := l.config()
+	if !cfg.Enabled {
+		return nil
+	}
+	req := trust.LedgerRequest{UserID: p.UserID, Network: cfg.Network, Session: p.LoginSession, CommandID: p.CommandID,
+		Deadline: deadlineOf(p)}
+	if change != nil {
+		req.Cross = &trust.EntrySpec{Kind: change.Kind, Step: site.Name(), Policy: change.Policy, Identity: identity}
+	}
+	row, err := l.write(context.WithoutCancel(ctx), "login-effect", req)
+	if err != nil {
+		cfg.Log.Info().Str("site", site.Name()).Str("code", trust.LedgerCode(err)).Str("command_id", p.CommandID).
+			Msg("A login effect's ledger record was refused")
+		return err
+	}
+	l.rows.Store(p.LoginSession, row)
+	return nil
+}
+
+// materialContext binds a row's material to it.
+func materialContext(userID, row, kind string) seal.Context {
+	return seal.Context{Kind: "ledger-material", OwnerUserID: userID, ObjectID: row + "/" + kind}
+}
+
+// Material keeps a login's secret cleanup material, sealed to the bridge key, keyed by its row,
+// before the step it is for leaves; the row is made first if the login has none yet.
+func (l *Ledger) Material(ctx context.Context, p *effect.Permit, kind string, secret []byte) error {
+	cfg := l.config()
+	if !cfg.Enabled {
+		return nil
+	}
+	row, err := l.write(context.WithoutCancel(ctx), "login-effect", trust.LedgerRequest{UserID: p.UserID, Network: cfg.Network,
+		Session: p.LoginSession, CommandID: p.CommandID, Deadline: deadlineOf(p)})
+	if err != nil {
+		return err
+	}
+	l.rows.Store(p.LoginSession, row)
+	return l.keep(ctx, p.UserID, row.ID, kind, secret)
+}
+
+func (l *Ledger) keep(ctx context.Context, userID, row, kind string, secret []byte) error {
+	cfg := l.config()
+	sealed, err := seal.Seal(secret, []seal.PublicKey{cfg.BridgeKey}, materialContext(userID, row, kind))
+	if err != nil {
+		return err
+	}
+	return cfg.Store.PutLedgerMaterial(ctx, row, kind, sealed)
+}
+
+// SettleLogin ends a login that didn't install: failed if it never crossed, else unknown (the
+// trust service decides from its own row). Called before the login's end is reported.
+func (l *Ledger) SettleLogin(ctx context.Context, session string) error {
+	cfg := l.config()
+	if !cfg.Enabled || session == "" {
+		return nil
+	}
+	defer l.rows.Delete(session)
+	row, err := l.write(context.WithoutCancel(ctx), "login-settle", trust.LedgerRequest{Network: cfg.Network, Session: session})
+	if trust.LedgerCode(err) == "not_found" {
+		return nil
+	}
+	if err == nil {
+		cfg.Log.Info().Str("row", row.ID).Str("state", row.State).Msg("Login settled in the ledger")
+	}
+	return err
+}
+
+// Begin is step 1 of an install (bridgev2.LoginLedger): under the account's lock and its keys'
+// locks, in the one order, the login's row goes installing with its base. The connector names
+// the session on ctx (effect.WithInstallSession); an install without one is refused.
+func (l *Ledger) Begin(ctx context.Context, login *database.UserLogin) (bridgev2.LedgerInstall, error) {
+	cfg := l.config()
+	if !cfg.Enabled {
+		return noInstall{}, nil
+	}
+	p := effect.Resolve(ctx)
+	if p == nil || p.LoginSession == "" {
+		return nil, errors.New("ledger: an install needs its login's permit")
+	}
+	sess, ok := effect.InstallSessionFrom(ctx)
+	if !ok || sess.Identity == "" {
+		return nil, errors.New("ledger: an install must name the session it holds")
+	}
+	keys := []string{sess.Identity}
+	if raw, ok := l.rows.Load(p.LoginSession); ok {
+		keys = append(keys, raw.(*trust.LedgerRow).Keys()...)
+	}
+	unlock, err := l.locks.Acquire(ctx, AccountLock(cfg.Network, string(login.ID)), cfg.Network, keys)
+	if err != nil {
+		return nil, err
+	}
+	token := new(byte)
+	l.inflight.Store(token, string(login.ID))
+	release := func() {
+		l.inflight.Delete(token)
+		unlock()
+	}
+	cfg.stall(ctx, "ledger-before-begin")
+	row, err := l.write(context.WithoutCancel(ctx), "install-begin", trust.LedgerRequest{UserID: p.UserID, Network: cfg.Network,
+		Session: p.LoginSession, CommandID: p.CommandID, Deadline: deadlineOf(p), LoginID: string(login.ID), Origin: sess.Origin,
+		Installed: &trust.EntrySpec{Kind: sess.Kind, Step: "install", Policy: sess.Policy, Identity: sess.Identity}})
+	if err != nil {
+		release()
+		cfg.Log.Warn().Str("code", trust.LedgerCode(err)).Str("command_id", p.CommandID).Msg("An install's first step was refused")
+		return nil, fmt.Errorf("ledger: step 1: %w", err)
+	}
+	l.busy.Store(row.ID, struct{}{})
+	l.rows.Delete(p.LoginSession)
+	cfg.Log.Info().Str("row", row.ID).Str("base", row.Base.Row).Msg("Install: the ledger row is installing")
+	cfg.stall(ctx, "ledger-after-begin")
+	return &install{l: l, cfg: cfg, row: row, userID: p.UserID, loginID: string(login.ID), material: sess.Material, release: release}, nil
+}
+
+type noInstall struct{}
+
+func (noInstall) Commit(context.Context) error { return nil }
+func (noInstall) Finish(context.Context)       {}
+func (noInstall) Abort(context.Context)        {}
+
+type install struct {
+	l        *Ledger
+	cfg      *Config
+	row      *trust.LedgerRow
+	userID   string
+	loginID  string
+	material []byte
+	release  func()
+}
+
+// SessionMaterial is the kind an install's own session is kept under.
+const SessionMaterial = "session"
+
+// Commit is the host's half of step 2, inside the transaction that writes user_login: the host
+// row names the install's row only if it still names the base; the session's material is kept
+// keyed by the row.
+func (i *install) Commit(ctx context.Context) error {
+	i.cfg.stall(ctx, "ledger-before-commit")
+	if err := i.cfg.Store.CommitLedgerRow(ctx, i.cfg.Network, i.loginID, store.LedgerKindAccount, i.row.ID, i.row.Base.Row, i.row.Generation); err != nil {
+		return err
+	}
+	if len(i.material) > 0 {
+		return i.l.keep(ctx, i.userID, i.row.ID, SessionMaterial, i.material)
+	}
+	return nil
+}
+
+// Finish is step 3: the row installed and the pointer moved, retried until it lands. The locks
+// are released only once it has (or the trust service refused it for good).
+func (i *install) Finish(ctx context.Context) {
+	i.cfg.stall(ctx, "ledger-after-commit")
+	i.cfg.stall(ctx, "ledger-before-finish")
+	if i.finish(ctx) {
+		return
+	}
+	i.l.wg.Add(1)
+	go func() {
+		defer i.l.wg.Done()
+		ticker := time.NewTicker(RetryEvery)
+		defer ticker.Stop()
+		for range ticker.C {
+			if i.finish(context.Background()) {
+				return
+			}
+		}
+	}()
+}
+
+// finish tries step 3 once (with its quick retries); true once it is done with, landed or
+// refused for good.
+func (i *install) finish(ctx context.Context) bool {
+	row, err := i.l.write(ctx, "install-finish", trust.LedgerRequest{Network: i.cfg.Network, Row: i.row.ID, LoginID: i.loginID, Base: &i.row.Base})
+	switch {
+	case err == nil:
+		i.cfg.Log.Info().Str("row", row.ID).Msg("Install: the ledger row is installed")
+		i.cfg.stall(ctx, "ledger-after-finish")
+	case retryable(err):
+		return false
+	default:
+		// A stale finalizer: its account acts for no one, and the reconciler settles it.
+		i.cfg.Log.Warn().Str("row", i.row.ID).Str("code", trust.LedgerCode(err)).Msg("Install: step 3 was refused; the account stays fenced")
+	}
+	i.l.busy.Delete(i.row.ID)
+	i.release()
+	return true
+}
+
+// Abort settles an install that never committed: unknown if it crossed, else failed.
+func (i *install) Abort(ctx context.Context) {
+	if i.abort(ctx) {
+		return
+	}
+	i.l.wg.Add(1)
+	go func() {
+		defer i.l.wg.Done()
+		ticker := time.NewTicker(RetryEvery)
+		defer ticker.Stop()
+		for range ticker.C {
+			if i.abort(context.Background()) {
+				return
+			}
+		}
+	}()
+}
+
+func (i *install) abort(ctx context.Context) bool {
+	row, err := i.l.write(ctx, "install-abort", trust.LedgerRequest{Network: i.cfg.Network, Row: i.row.ID})
+	if err != nil && retryable(err) {
+		return false
+	}
+	if err == nil {
+		i.cfg.Log.Info().Str("row", row.ID).Str("state", row.State).Msg("Install: an install that didn't commit settled")
+	} else {
+		i.cfg.Log.Warn().Str("row", i.row.ID).Str("code", trust.LedgerCode(err)).Msg("Install: settling an install that didn't commit was refused")
+	}
+	i.l.busy.Delete(i.row.ID)
+	i.release()
+	return true
+}
+
+// Disconnected settles an account the person disconnected (its session logged out at the
+// provider, its user_login deleted): its row cleaned and the pointer cleared, then its host row
+// deleted. A crash in between leaves a host row with no user_login, which the reconciler settles
+// unknown (the conservative side).
+func (l *Ledger) Disconnected(ctx context.Context, loginID string) error {
+	cfg := l.config()
+	if !cfg.Enabled {
+		return nil
+	}
+	row, err := cfg.Store.LedgerRow(ctx, cfg.Network, loginID, store.LedgerKindAccount)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	_, err = l.write(ctx, "disconnected", trust.LedgerRequest{Network: cfg.Network, Row: row, LoginID: loginID})
+	if err != nil && retryable(err) {
+		return err
+	}
+	return cfg.Store.DeleteLedgerRow(ctx, cfg.Network, loginID, store.LedgerKindAccount, row)
+}
+
+// SessionMaterialOf reads a row's kept material of kind (tests and, later, cleanup).
+func (l *Ledger) SessionMaterialOf(ctx context.Context, kp seal.KeyPair, userID, row, kind string) ([]byte, error) {
+	cfg := l.config()
+	env, err := cfg.Store.LedgerMaterial(ctx, row, kind)
+	if err != nil {
+		return nil, err
+	}
+	return seal.Open(env, kp, materialContext(userID, row, kind))
+}

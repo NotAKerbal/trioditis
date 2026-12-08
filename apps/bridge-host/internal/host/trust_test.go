@@ -19,9 +19,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
+
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/command"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/protocol"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/seal"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trust"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trustproto"
 )
 
@@ -54,6 +57,10 @@ type fakeTrust struct {
 	servedRep, servedBridgeEpoch int64
 	// fenced is the trust service's fence for every network (3c).
 	fenced atomic.Bool
+	// ledger is the provider-state ledger (3c-2): a real trust store, served by the trust
+	// service's own routes.
+	ledger *trust.Store
+	svc    *trust.Service
 }
 
 func newFakeTrust(t *testing.T) *fakeTrust {
@@ -64,7 +71,33 @@ func newFakeTrust(t *testing.T) *fakeTrust {
 	f := &fakeTrust{bound: make(map[string]*corePerson), dir: t.TempDir(), core: core, kid: "core-bridge-key-1",
 		rep: 1, bridgeEpoch: 1, servedRep: 1, servedBridgeEpoch: 1}
 	f.writeFiles(t)
+	ledgerDir := t.TempDir()
+	if err = trust.Init(ledgerDir, trust.Marker{ID: "0123456789abcdef0123456789abcdef", Generation: 1}, zerolog.Nop()); err != nil {
+		t.Fatal(err)
+	}
+	if f.ledger, err = trust.Open(ledgerDir, zerolog.Nop()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.ledger.Close() })
+	f.svc = &trust.Service{Store: f.ledger, Log: zerolog.Nop(), Person: func(r *http.Request, userID string) (string, string, error) {
+		f.lock.Lock()
+		defer f.lock.Unlock()
+		p, ok := f.bound[userID]
+		if !ok {
+			return "", "", trust.ErrUnbound
+		}
+		return coreIss, p.sub, nil
+	}}
 	mux := http.NewServeMux()
+	ledgerMux := http.NewServeMux()
+	f.svc.LedgerRoutes(ledgerMux)
+	mux.HandleFunc("/v1/ledger/", func(w http.ResponseWriter, r *http.Request) {
+		if f.down.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		ledgerMux.ServeHTTP(w, r)
+	})
 	mux.HandleFunc("GET /v1/bindings/{userId}", func(w http.ResponseWriter, r *http.Request) {
 		f.reads.Add(1)
 		if f.down.Load() {
@@ -83,6 +116,14 @@ func newFakeTrust(t *testing.T) *fakeTrust {
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
+		}
+		if login := r.URL.Query().Get("login"); login != "" {
+			ptr, installing, err := f.ledger.AccountPointer(r.Context(), r.URL.Query().Get("network"), login)
+			if err != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			b.Account = &trustproto.AccountLedger{Row: ptr.Row, Revision: ptr.Revision, Installing: installing}
 		}
 		_ = json.NewEncoder(w).Encode(b)
 	})

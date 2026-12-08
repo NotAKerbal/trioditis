@@ -7,7 +7,9 @@ package testconnector
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -31,6 +33,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/fingerprint"
 )
 
 // SendMode controls what happens to the next sends.
@@ -176,17 +179,41 @@ func (n *Network) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin) 
 	return nil
 }
 
+// The fixture's login styles (ADR 0016 of the v2 repository, phase 3 slice 3c-2, "Login
+// transactions"), each with the shape of a real network's: a username whose step makes a session
+// (the default, as before); a pasted cookie whose check registers a client with the provider (a
+// state-changing step that isn't a dial, the session the person's own); a key and then a secret
+// registered, each identity kept before its step leaves (two state-changing steps in a row, an
+// identity saved before the write that confirms it); and a PIN guess.
+const (
+	FlowUsername = "username"
+	FlowCookies  = "cookies"
+	FlowKeys     = "keys"
+	FlowPIN      = "pin"
+)
+
 func (n *Network) GetLoginFlows() []bridgev2.LoginFlow {
-	return []bridgev2.LoginFlow{{Name: "Username", Description: "Log in with any username", ID: "username"}}
+	return []bridgev2.LoginFlow{
+		{Name: "Username", Description: "Log in with any username", ID: FlowUsername},
+		{Name: "Cookies", Description: "Paste a session cookie", ID: FlowCookies},
+		{Name: "Keys", Description: "Register a key and a secret", ID: FlowKeys},
+		{Name: "PIN", Description: "Unlock with a PIN", ID: FlowPIN},
+	}
 }
 
 func (n *Network) CreateLogin(ctx context.Context, user *bridgev2.User, flowID string) (bridgev2.LoginProcess, error) {
-	return &login{n: n, user: user}, nil
+	switch flowID {
+	case FlowUsername, FlowCookies, FlowKeys, FlowPIN:
+	default:
+		return nil, fmt.Errorf("test connector: no login flow %q", flowID)
+	}
+	return &login{n: n, user: user, flow: flowID}, nil
 }
 
 type login struct {
 	n    *Network
 	user *bridgev2.User
+	flow string
 	// conn is the login's own socket to the provider (a pairing socket's stand-in).
 	conn net.Conn
 }
@@ -201,8 +228,17 @@ func loginSession(ctx context.Context) string {
 
 func (l *login) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
 	l.n.call("loginStart")
+	if l.flow == FlowCookies {
+		// Pasted: nothing reaches the provider until the cookie is checked.
+		return &bridgev2.LoginStep{
+			Type: bridgev2.LoginStepTypeUserInput, StepID: "testnet.cookie", TxnID: "testnet.cookie", Instructions: "Paste your session cookie",
+			UserInputParams: &bridgev2.LoginUserInputParams{Fields: []bridgev2.LoginInputDataField{{
+				Type: bridgev2.LoginInputFieldTypePassword, ID: "cookie", Name: "Cookie",
+			}}},
+		}, nil
+	}
 	// The login's own socket: a login effect under the connect's permit, dialled through the
-	// gate like a pairing socket.
+	// gate like a pairing socket. It leaves nothing the provider keeps.
 	if l.n.Provider != nil {
 		l.n.stalls.wait(ctx, "before-login-dial")
 		conn, err := dialProvider(ctx, l.n.Provider.Socket, siteLoginDial, loginDial, loginSession(ctx), "login")
@@ -213,33 +249,126 @@ func (l *login) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
 		}
 		l.conn = conn
 	}
+	fields := []bridgev2.LoginInputDataField{{Type: bridgev2.LoginInputFieldTypeUsername, ID: "username", Name: "Username"}}
+	if l.flow == FlowPIN {
+		fields = append(fields, bridgev2.LoginInputDataField{Type: bridgev2.LoginInputFieldType2FACode, ID: "pin", Name: "PIN"})
+	}
 	// A fixed step ID (TxnID, which the host reports as the step's): a check driving the fixture's
 	// login with commands alone, as a hostile backend would, can answer it without reading the
 	// journal (ADR 0016 of the v2 repository, phase 3 slice 3a).
 	return &bridgev2.LoginStep{
 		Type: bridgev2.LoginStepTypeUserInput, StepID: "testnet.username", TxnID: "testnet.username", Instructions: "Pick a username",
-		UserInputParams: &bridgev2.LoginUserInputParams{Fields: []bridgev2.LoginInputDataField{{
-			Type: bridgev2.LoginInputFieldTypeUsername, ID: "username", Name: "Username",
-		}}},
+		UserInputParams: &bridgev2.LoginUserInputParams{Fields: fields},
 	}, nil
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = cryptorand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// network is the host's network name, as fingerprints name it.
+func (n *Network) network() string {
+	if n.Bridge != nil && n.Bridge.ID != "" {
+		return string(n.Bridge.ID)
+	}
+	return "fixture"
+}
+
+// step posts one login step and fails the login with its own reason.
+func (l *login) step(ctx context.Context, name string, body map[string]string) (map[string]string, error) {
+	answer, err := l.n.loginStep(ctx, loginSession(ctx), name, body)
+	if err != nil {
+		point := "login-" + name
+		if name == "username" {
+			point = "login-step" // the username step's point, as 3c-1's checks name it
+		}
+		l.n.notWritten(ctx, point, err)
+		l.n.call("loginStepRefused")
+	}
+	return answer, err
+}
+
+// register makes a thing at the provider whose identity the host knows before the step leaves: it
+// keeps its secret material and names its identity first, so the ledger holds both even if the
+// answer is lost.
+func (l *login) register(ctx context.Context, step, kind string) error {
+	id, secret := randomHex(16), randomHex(32)
+	if err := effect.KeepMaterial(ctx, kind, []byte(secret)); err != nil {
+		l.n.notWritten(ctx, "login-"+step, err)
+		return err
+	}
+	identity, err := fingerprint.Token(l.n.network(), kind, id)
+	if err != nil {
+		return err
+	}
+	_, err = l.step(effect.WithIdentity(ctx, string(identity)), step, map[string]string{"id": id})
+	return err
 }
 
 func (l *login) SubmitUserInput(ctx context.Context, input map[string]string) (*bridgev2.LoginStep, error) {
 	l.n.call("loginInput")
+	l.n.stalls.wait(ctx, "before-check-login-step")
+	if l.flow == FlowCookies {
+		cookie := input["cookie"]
+		user, _, ok := strings.Cut(cookie, ":")
+		if !ok || user == "" {
+			return nil, errors.New("a cookie is <user>:<secret>")
+		}
+		if _, err := l.step(ctx, "cookies", nil); err != nil {
+			return nil, err
+		}
+		identity, err := fingerprint.Token(l.n.network(), fingerprint.KindFixtureCookie, cookie)
+		if err != nil {
+			return nil, err
+		}
+		return l.install(ctx, user, effect.InstallSession{Kind: fingerprint.KindFixtureCookie, Policy: "none", Origin: "pasted", Identity: string(identity)})
+	}
 	username := input["username"]
 	if username == "" {
 		return nil, errors.New("a username is required")
 	}
-	// The step reaches the provider over HTTP (a login effect, under the input's permit), then
-	// the account is installed (bridgev2's NewLogin, its own check).
-	l.n.stalls.wait(ctx, "before-check-login-step")
-	if err := l.n.loginStep(ctx, loginSession(ctx), "username"); err != nil {
-		l.n.notWritten(ctx, "login-step", err)
-		l.n.call("loginStepRefused")
+	switch l.flow {
+	case FlowKeys:
+		if err := l.register(ctx, "key", fingerprint.KindFixtureKey); err != nil {
+			return nil, err
+		}
+		if err := l.register(ctx, "secret", fingerprint.KindFixtureSecret); err != nil {
+			return nil, err
+		}
+	case FlowPIN:
+		if input["pin"] == "" {
+			return nil, errors.New("a PIN is required")
+		}
+		// A guess spends one of the provider's tries whether or not its answer arrives.
+		if _, err := l.step(ctx, "pin", nil); err != nil {
+			return nil, err
+		}
+	}
+	// The step that makes the session reaches the provider over HTTP (a login effect, under the
+	// input's permit); its answer names the session, which the install holds.
+	answer, err := l.step(ctx, "username", nil)
+	if err != nil {
 		return nil, err
 	}
+	sessionID := answer["session"]
+	if sessionID == "" {
+		sessionID = "local-" + username
+	}
+	identity, err := fingerprint.Token(l.n.network(), fingerprint.KindFixtureSession, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return l.install(ctx, username, effect.InstallSession{Kind: fingerprint.KindFixtureSession, Policy: "confirmed", Origin: "made",
+		Identity: string(identity), Material: []byte(sessionID)})
+}
+
+// install is the account's install (bridgev2's NewLogin, its own check and the ledger's three
+// steps), holding the session named.
+func (l *login) install(ctx context.Context, loginID string, sess effect.InstallSession) (*bridgev2.LoginStep, error) {
 	l.n.stalls.wait(ctx, "before-check-install")
-	ul, err := l.user.NewLogin(ctx, &database.UserLogin{ID: networkid.UserLoginID(username), RemoteName: username}, &bridgev2.NewLoginParams{
+	ul, err := l.user.NewLogin(effect.WithInstallSession(ctx, sess), &database.UserLogin{ID: networkid.UserLoginID(loginID), RemoteName: loginID}, &bridgev2.NewLoginParams{
 		LoadUserLogin: l.n.LoadUserLogin,
 	})
 	if l.conn != nil {
@@ -265,6 +394,9 @@ func (l *login) Cancel() {
 		effect.Process().Fence.Unregister(l.conn)
 	}
 }
+
+// StallAt holds the caller at a named point while it is held (the host's ledger steps).
+func (n *Network) StallAt(ctx context.Context, point string) { n.stalls.wait(ctx, point) }
 
 // Client is one login's connection to the test connector.
 type Client struct {

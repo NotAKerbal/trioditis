@@ -207,4 +207,22 @@ type HostBinding struct {
 	// Fenced is the trust service's fence for the network the read named (the effect gate's
 	// reads, 3c); false when the read named none.
 	Fenced bool `json:"fenced,omitempty"`
+	// Account is the provider-state ledger's word on the account the read named (3c-2): its
+	// pointer (the row installed for it now, "" for none) and whether a row is installing for it.
+	Account *AccountLedger `json:"account,omitempty"`
+	// Login is the ledger row of the login session the read named, if it has one (3c-2).
+	Login *LoginLedger `json:"login,omitempty"`
+}
+
+// AccountLedger is an account's pointer and its freeze, as the gate reads them.
+type AccountLedger struct {
+	Row        string `json:"row"`
+	Revision   int64  `json:"revision"`
+	Installing bool   `json:"installing,omitempty"`
+}
+
+// LoginLedger is a login session's ledger row and its state.
+type LoginLedger struct {
+	Row   string `json:"row"`
+	State string `json:"state"`
 }

@@ -86,16 +86,58 @@ func open(path string, log zerolog.Logger) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{db: db}
-	for _, statement := range strings.Split(schema, ";") {
+	if err = s.upgrade(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// SchemaVersion is the store's schema: 1 is 3a's and 3c-1's (bindings, grants, audit, fence,
+// marker), 2 adds the provider-state ledger (3c-2).
+const SchemaVersion = 2
+
+// upgrade makes or upgrades the schema in one transaction: a store of an earlier version (3a's
+// and 3c-1's had no version table, and read as 1) gains what it lacks, and a crash part-way
+// leaves it as it was.
+func (s *Store) upgrade(ctx context.Context) error {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	return s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
+		if err := execStatements(ctx, s.db, schema); err != nil {
+			return err
+		}
+		if _, err := s.db.Exec(ctx, `CREATE TABLE IF NOT EXISTS trust_version (id INTEGER PRIMARY KEY CHECK (id = 1), version BIGINT NOT NULL)`); err != nil {
+			return err
+		}
+		version := int64(1)
+		err := s.db.QueryRow(ctx, `SELECT version FROM trust_version WHERE id=1`).Scan(&version)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if version > SchemaVersion {
+			return fmt.Errorf("trust: the store's schema is version %d, newer than this build's %d", version, SchemaVersion)
+		}
+		if version < 2 {
+			if err = execStatements(ctx, s.db, ledgerSchema); err != nil {
+				return err
+			}
+		}
+		_, err = s.db.Exec(ctx, `INSERT INTO trust_version (id, version) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET version=excluded.version`, SchemaVersion)
+		return err
+	})
+}
+
+func execStatements(ctx context.Context, db *dbutil.Database, statements string) error {
+	for _, statement := range strings.Split(statements, ";") {
 		if strings.TrimSpace(statement) == "" {
 			continue
 		}
-		if _, err = db.Exec(context.Background(), statement); err != nil {
-			_ = db.Close()
-			return nil, err
+		if _, err := db.Exec(ctx, statement); err != nil {
+			return err
 		}
 	}
-	return s, nil
+	return nil
 }
 
 // Open opens the store in dir. Storage with no store in it gets a blank one, which holds no

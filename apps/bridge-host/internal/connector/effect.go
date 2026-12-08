@@ -12,6 +12,7 @@ import (
 
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ids"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ledger"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/protocol"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/store"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trust"
@@ -48,6 +49,16 @@ func permitFor(cmd *protocol.Command) *effect.Permit {
 		p.Rep, p.BridgeEpoch, p.PinEpoch, p.KV, p.GrantExp = a.Rep, a.BridgeEpoch, a.PinEpoch, a.KV, a.GrantExp
 	} else if cmd.NotAfter > 0 {
 		p.GrantExp = (cmd.NotAfter + 999) / 1000
+	}
+	return p
+}
+
+// accountPermit is a command's permit with the account it acts for as the network's login ID
+// (what the account's reads, its fence scope and its ledger rows name), not the opaque one.
+func accountPermit(cmd *protocol.Command, t *target) *effect.Permit {
+	p := permitFor(cmd)
+	if t != nil && t.login != nil {
+		p.Account = string(t.login.ID)
 	}
 	return p
 }
@@ -117,10 +128,17 @@ type Authority struct {
 	Client  TrustCheck
 	Files   string
 	Network string
+	// HostRow is the ledger row the host's database names for an account, where installs pass
+	// the ledger (core mode on a gated network; nil elsewhere): an account's own session is then
+	// fenced until both its stores agree (3c-2).
+	HostRow func(ctx context.Context, loginID string) (string, error)
 }
 
-func (a *Authority) State(ctx context.Context, userID string) (*effect.TrustState, error) {
-	b, err := a.Client.BindingFor(ctx, userID, a.Network)
+func (a *Authority) State(ctx context.Context, userID, loginID string) (*effect.TrustState, error) {
+	if a.HostRow == nil {
+		loginID = ""
+	}
+	b, err := a.Client.BindingQuery(ctx, userID, a.Network, loginID)
 	switch {
 	case errors.Is(err, trustclient.ErrUnbound):
 		return nil, effect.ErrUnbound
@@ -130,6 +148,19 @@ func (a *Authority) State(ctx context.Context, userID string) (*effect.TrustStat
 	state, err := trust.Read(a.Files)
 	if err != nil || b.Iss != state.Iss || b.Rep != state.Rep || b.BridgeEpoch != state.BridgeEpoch {
 		return nil, effect.ErrTrustUnavailable
+	}
+	if loginID != "" {
+		// Both stores agree: the host's row names the account pointer's installed row, and no
+		// row is installing for the account (the freeze). Anything else acts for no one.
+		host, err := a.HostRow(ctx, loginID)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return nil, effect.ErrLedger
+		case err != nil:
+			return nil, effect.ErrTrustUnavailable
+		case b.Account == nil || b.Account.Installing || b.Account.Row == "" || b.Account.Row != host:
+			return nil, effect.ErrLedger
+		}
 	}
 	return &effect.TrustState{Iss: state.Iss, Sub: b.Sub, Rep: state.Rep, BridgeEpoch: state.BridgeEpoch,
 		PinEpoch: b.PinEpoch, KV: b.KV, Fenced: b.Fenced}, nil
@@ -158,7 +189,16 @@ func (x crossings) Crossed(ctx context.Context, userID, sendID, commandID string
 func (c *Connector) GateConfig() effect.Config {
 	cfg := effect.Config{Crossings: crossings{c}, Resolve: c.ResolvePermit, Log: c.Log, Now: c.now}
 	if c.Trust != nil {
-		cfg.Authority = &Authority{Client: c.Trust, Files: c.TrustFiles, Network: c.Network}
+		a := &Authority{Client: c.Trust, Files: c.TrustFiles, Network: c.Network}
+		if c.atGate() {
+			// The provider-state ledger (3c-2): login effects recorded and crossed, and accounts
+			// fenced until both stores agree.
+			a.HostRow = func(ctx context.Context, loginID string) (string, error) {
+				return c.Store.LedgerRow(ctx, c.Network, loginID, store.LedgerKindAccount)
+			}
+			cfg.Logins = ledger.Process()
+		}
+		cfg.Authority = a
 	}
 	return cfg
 }

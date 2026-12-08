@@ -9,7 +9,8 @@
 // (send, edit, react, redact, history, contacts, redeliver) is acknowledged
 // {"t":"ack","ref":…,"id":…} unless "withhold" is on (a provider that took it and never said
 // so). Over HTTP, POST /upload and POST /login/<step> are recorded and answered, an upload held
-// while "withhold-upload" is on. Switches are files in Dir (or Set, in Go tests); Dir/retry
+// while "withhold-upload" is on and a login step's answer while "withhold-login" or
+// "withhold-login-<step>" is (3c-2: the step is kept, a PIN guess spent, as it arrives). Switches are files in Dir (or Set, in Go tests); Dir/retry
 // lines ("<session> <id>") ask a session for a message again (a retry receipt). The record is
 // written to Dir/state.json after every change.
 package provider
@@ -17,6 +18,8 @@ package provider
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net"
@@ -41,6 +44,15 @@ type Record struct {
 	Done bool `json:"done,omitempty"`
 	// Command is the command an act's frame names (the fixture's, 3c).
 	Command string `json:"command,omitempty"`
+	// Ref is a login step's own identifier for what it registers (a key's or a secret's ID,
+	// 3c-2), so a check can match the ledger's identity to what the provider holds.
+	Ref string `json:"ref,omitempty"`
+}
+
+func newID() string {
+	b := make([]byte, 12)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 // Acts are the frame types the provider acknowledges.
@@ -206,9 +218,27 @@ func (p *Provider) routes() http.Handler {
 		_ = json.NewEncoder(w).Encode(map[string]string{"id": "upload-" + r.Header.Get("X-Fixture-Ref")})
 	})
 	mux.HandleFunc("POST /login/{step}", func(w http.ResponseWriter, r *http.Request) {
-		p.record(Record{Session: r.Header.Get("X-Fixture-Session"), Type: "login-step", ID: r.PathValue("step")})
-		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 64<<10))
-		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+		step, session := r.PathValue("step"), r.Header.Get("X-Fixture-Session")
+		var body map[string]string
+		_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body)
+		// What a step leaves is kept the moment it arrives: a session made, a key or a secret
+		// registered, a client registered for a pasted cookie, a PIN guess spent. The answer may
+		// then be withheld (withhold-login, or withhold-login-<step>): the provider took the step
+		// and never said so.
+		p.record(Record{Session: session, Type: "login-step", ID: step, Ref: body["id"]})
+		for p.on("withhold-login") || p.on("withhold-login-"+step) {
+			select {
+			case <-r.Context().Done():
+				p.record(Record{Session: session, Type: "login-withheld", ID: step})
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		answer := map[string]string{"ok": "true"}
+		if step == "username" || step == "pin" {
+			answer["session"] = "s-" + newID()
+		}
+		_ = json.NewEncoder(w).Encode(answer)
 	})
 	mux.HandleFunc("GET /state", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(p.Records())

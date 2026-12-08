@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -321,5 +322,117 @@ func TestAMixedSchema13UpgradeKeepsNeverRanRowsRetryable(t *testing.T) {
 		if (err == nil) != w.retakable {
 			t.Fatalf("%s: retake %v, want retakable %v", id, err, w.retakable)
 		}
+	}
+}
+
+// A schema-15 database with mixed rows (sends of every kind, a login session, a command, an ID)
+// upgrades to 16 with every row kept and the ledger's tables empty; the upgrade is one
+// transaction, so one that fails part-way leaves the database at 15.
+func TestAMixedSchema15UpgradeAddsTheLedgerTables(t *testing.T) {
+	ctx := context.Background()
+	uri := "file:" + filepath.Join(t.TempDir(), "test.db") + "?_txlock=immediate"
+	db, err := dbutil.NewFromConfig("test", dbutil.Config{PoolConfig: dbutil.PoolConfig{Type: "sqlite3-fk-wal", URI: uri, MaxOpenConns: 1}}, dbutil.NoopLogger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	v15 := db.Child("trioditis_version", upgrades[:15], dbutil.NoopLogger)
+	if err = v15.Upgrade(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO trioditis_outgoing (user_id, login_id, client_message_id, event_id, status, error, updated_at, command_id, crossed, legacy)
+			VALUES ('u', 'l', 'legacy-sent', '$e1', 'sent', '', 1, '', TRUE, TRUE)`,
+		`INSERT INTO trioditis_outgoing (user_id, login_id, client_message_id, event_id, status, error, updated_at, command_id, crossed, legacy)
+			VALUES ('u', 'l', 'attempt-failed', '$e2', 'failed', 'expired', 1, 'cmd-a', FALSE, FALSE)`,
+		`INSERT INTO trioditis_login_session (id, user_id, started_at) VALUES ('session-1', 'u', 1)`,
+		`INSERT INTO trioditis_command (command_id, received_at, queue_order, state, payload, digest) VALUES ('cmd-a', 1, 1, 'done', '', 'd')`,
+		`INSERT INTO trioditis_id (opaque, kind, value) VALUES ('o', 'login', 'raw')`,
+	} {
+		if _, err = v15.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A table in the way of the upgrade's second statement: it fails, and nothing of it lands.
+	if _, err = v15.Exec(ctx, `CREATE TABLE trioditis_ledger_material (x TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	s := New(db, dbutil.NoopLogger)
+	if err = s.Upgrade(ctx); err == nil {
+		t.Fatal("an upgrade whose table is in the way succeeded")
+	}
+	var n int
+	if err = s.DB.QueryRow(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE name='trioditis_login_ledger'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("a failed upgrade left its first table (%d, %v)", n, err)
+	}
+	if _, err = s.DB.Exec(ctx, `DROP TABLE trioditis_ledger_material`); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Upgrade(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for id, legacy := range map[string]bool{"legacy-sent": true, "attempt-failed": false} {
+		out, err := s.GetOutgoing(ctx, "u", id)
+		if err != nil || out.Legacy != legacy {
+			t.Fatalf("%s after the upgrade: %+v %v", id, out, err)
+		}
+	}
+	if has, err := s.HasLoginSession(ctx, "session-1"); err != nil || !has {
+		t.Fatal("the login session after the upgrade")
+	}
+	if v, err := s.LookupID(ctx, "o", "login"); err != nil || v != "raw" {
+		t.Fatal("the ID after the upgrade")
+	}
+	if rows, err := s.LedgerRows(ctx, "fixture"); err != nil || len(rows) != 0 {
+		t.Fatalf("host ledger rows after the upgrade: %v %v", rows, err)
+	}
+}
+
+// An install's host row is written only inside its transaction, and only while the account's
+// host row still names the install's base.
+func TestLedgerRowCommitComparesTheBase(t *testing.T) {
+	s, ctx := openStore(t), context.Background()
+	if err := s.CommitLedgerRow(ctx, "fixture", "acct", LedgerKindAccount, "r1", "", 1); err == nil {
+		t.Fatal("a host row written outside a transaction")
+	}
+	commit := func(row, base string) error {
+		return s.Txn(ctx, func(ctx context.Context) error {
+			return s.CommitLedgerRow(ctx, "fixture", "acct", LedgerKindAccount, row, base, 1)
+		})
+	}
+	if err := commit("r1", "r0"); !errors.Is(err, ErrLedgerBase) {
+		t.Fatalf("a first install with a base: %v", err)
+	}
+	if err := commit("r1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := commit("r2", ""); !errors.Is(err, ErrLedgerBase) {
+		t.Fatalf("a second first install: %v", err)
+	}
+	if err := commit("r2", "r9"); !errors.Is(err, ErrLedgerBase) {
+		t.Fatalf("an install with a stale base: %v", err)
+	}
+	if err := commit("r2", "r1"); err != nil {
+		t.Fatal(err)
+	}
+	if row, err := s.LedgerRow(ctx, "fixture", "acct", LedgerKindAccount); err != nil || row != "r2" {
+		t.Fatalf("the host row: %s %v", row, err)
+	}
+	// A failed transaction leaves the host row as it was.
+	_ = s.Txn(ctx, func(ctx context.Context) error {
+		if err := s.CommitLedgerRow(ctx, "fixture", "acct", LedgerKindAccount, "r3", "r2", 1); err != nil {
+			return err
+		}
+		return errors.New("user_login's write failed")
+	})
+	if row, _ := s.LedgerRow(ctx, "fixture", "acct", LedgerKindAccount); row != "r2" {
+		t.Fatalf("a rolled-back install changed the host row: %s", row)
+	}
+	// Deleting compares the row too.
+	if err := s.DeleteLedgerRow(ctx, "fixture", "acct", LedgerKindAccount, "r1"); err != nil {
+		t.Fatal(err)
+	}
+	if row, _ := s.LedgerRow(ctx, "fixture", "acct", LedgerKindAccount); row != "r2" {
+		t.Fatal("a delete naming an old row removed the current one")
 	}
 }

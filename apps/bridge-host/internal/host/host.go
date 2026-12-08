@@ -28,6 +28,7 @@ import (
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/gateway"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ids"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/keys"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ledger"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/media"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/seal"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/server"
@@ -109,6 +110,58 @@ type Host struct {
 	stopPostStart context.CancelFunc
 	trust         *trustclient.Client
 	fenceDone     chan struct{}
+	stopReconcile context.CancelFunc
+	reconcileDone chan struct{}
+}
+
+// Stalls is a network connector's stall switches at named points (the fixture's test seam): the
+// ledger's install steps are held there too.
+type Stalls interface {
+	StallAt(ctx context.Context, point string)
+}
+
+// configureLedger sets the process's ledger for this host: enabled where the gate decides (core
+// mode on a gated network).
+func (h *Host) configureLedger() {
+	cfg := ledger.Config{Enabled: h.trust != nil && h.Config.Gated, Network: h.Config.Network, Store: h.Store,
+		BridgeKey: h.Config.BridgeKey.Public, Log: h.Config.Log.With().Str("component", "ledger").Logger()}
+	if h.trust != nil {
+		cfg.Trust = h.trust
+	}
+	if st, ok := h.Config.NetworkConnector.(Stalls); ok {
+		cfg.Stall = st.StallAt
+	}
+	ledger.Process().Configure(cfg)
+}
+
+// reconcile runs the ledger's reconciler; a run that can't finish (the trust service not
+// answering) is run again every ledger.RetryEvery in the background until one does. Until then a
+// disagreeing account still acts for no one: the gate checks both stores at every effect.
+func (h *Host) reconcile(ctx context.Context) {
+	if h.trust == nil || !h.Config.Gated {
+		return
+	}
+	if _, err := ledger.Process().Reconcile(ctx, h.Bridge, h.Connector.LoginLive); err == nil {
+		return
+	}
+	h.Config.Log.Warn().Msg("The ledger's reconciler couldn't finish; it runs again in the background")
+	runCtx, cancel := context.WithCancel(h.Bridge.BackgroundCtx)
+	h.stopReconcile, h.reconcileDone = cancel, make(chan struct{})
+	go func() {
+		defer close(h.reconcileDone)
+		ticker := time.NewTicker(ledger.RetryEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+			}
+			if _, err := ledger.Process().Reconcile(runCtx, h.Bridge, h.Connector.LoginLive); err == nil {
+				return
+			}
+		}
+	}()
 }
 
 // BridgeConfig is bridgev2's configuration for Trioditis. See docs/PLAN.md, Bridge host.
@@ -222,8 +275,10 @@ func New(cfg Config) (*Host, error) {
 		h.Connector.TrustFiles = cfg.TrustFiles
 		h.trust = trust
 	}
-	// The effect gate (3c): every fork's hook set before any network client is made.
+	// The effect gate (3c): every fork's hook set before any network client is made; and the
+	// provider-state ledger's install hook (3c-2).
 	effect.Install()
+	ledger.Install()
 	bridgeCfg := BridgeConfig()
 	if cfg.AdjustBridgeConfig != nil {
 		cfg.AdjustBridgeConfig(bridgeCfg)
@@ -247,9 +302,13 @@ func (h *Host) Start(ctx context.Context) error {
 	if err := effect.VerifyHooks(hooks); err != nil {
 		return fmt.Errorf("host: %w", err)
 	}
+	if !bridgev2.LoginLedgerInstalled() {
+		return errors.New("host: bridgev2 has no login ledger installed")
+	}
 	gate := effect.Process()
 	gate.Fence.Reset()
 	gate.Configure(h.Connector.GateConfig())
+	h.configureLedger()
 	if err := h.Store.Upgrade(ctx); err != nil {
 		return fmt.Errorf("host: failed to upgrade Trioditis tables: %w", err)
 	}
@@ -273,6 +332,9 @@ func (h *Host) Start(ctx context.Context) error {
 	// bridgev2.Start, with its post-start work tracked so Stop can wait for it.
 	bridgeCtx := h.Bridge.Log.WithContext(ctx)
 	if err = h.Bridge.StartConnectors(bridgeCtx); err == nil {
+		// The provider-state ledger's reconciler (3c-2), once the connector has started and before
+		// any login connects: the host's database and the trust store left agreeing.
+		h.reconcile(bridgeCtx)
 		err = h.Bridge.StartLogins(bridgeCtx)
 	}
 	if err != nil {
@@ -380,6 +442,10 @@ func (h *Host) Stop() {
 		<-h.postStart
 	}
 	h.Bridge.StopWithTimeout(10 * time.Second)
+	if h.stopReconcile != nil {
+		h.stopReconcile()
+		<-h.reconcileDone
+	}
 	if h.cancel != nil {
 		h.cancel()
 		<-h.done

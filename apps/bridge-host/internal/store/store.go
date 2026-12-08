@@ -203,6 +203,31 @@ var upgrades = dbutil.BuildUpgradeTable().
 			`UPDATE trioditis_outgoing SET legacy=TRUE WHERE command_id='' AND NOT (status='failed' AND event_id='' AND crossed=FALSE)`,
 		})
 	}).
+	WithRaw(15, 16, 0, "The provider-state ledger's host rows and cleanup material", dbutil.TxnModeOn, func(ctx context.Context, db *dbutil.Database) error {
+		// An install is one commit across two stores (ADR 0016 of the v2 repository, phase 3 slice
+		// 3c-2): each account's row here names its row in the trust service's ledger, written in
+		// the transaction that writes bridgev2's user_login. Accounts from before have none: on a
+		// network whose installs pass the ledger they are stale, deleted locally by the reconciler.
+		// A ledger row's secret cleanup material (a key it registered, a session it holds) stays
+		// in this database, sealed to the bridge key, keyed by the row's ID.
+		return execAll(ctx, db, []string{
+			`CREATE TABLE trioditis_login_ledger (
+				bridge_id  TEXT   NOT NULL,
+				login_id   TEXT   NOT NULL,
+				kind       TEXT   NOT NULL,
+				ledger_row TEXT   NOT NULL,
+				generation BIGINT NOT NULL,
+				PRIMARY KEY (bridge_id, login_id, kind)
+			)`,
+			`CREATE TABLE trioditis_ledger_material (
+				ledger_row TEXT   NOT NULL,
+				kind       TEXT   NOT NULL,
+				sealed     TEXT   NOT NULL,
+				created_at BIGINT NOT NULL,
+				PRIMARY KEY (ledger_row, kind)
+			)`,
+		})
+	}).
 	Finish()
 
 // InflightMessage names a message by its login and network message ID, as bridgev2 keeps it.
@@ -1307,4 +1332,123 @@ func (s *Store) SetCollage(ctx context.Context, roomID, ghosts string) error {
 		`INSERT INTO trioditis_collage (room_id, ghosts) VALUES ($1, $2) ON CONFLICT (room_id) DO UPDATE SET ghosts=excluded.ghosts`,
 		roomID, ghosts)
 	return err
+}
+
+// ErrLedgerBase is an install whose base is no longer the account's: its host row names another
+// ledger row (or none, or one where the base was none). The install lost a race and writes
+// nothing.
+var ErrLedgerBase = errors.New("store: the account's ledger row isn't the install's base")
+
+// LedgerKindAccount is an account's host ledger row.
+const LedgerKindAccount = "account"
+
+// LedgerRow is the ledger row an account's host row names, or ErrNotFound.
+func (s *Store) LedgerRow(ctx context.Context, bridgeID, loginID, kind string) (string, error) {
+	var row string
+	err := s.DB.QueryRow(ctx, `SELECT ledger_row FROM trioditis_login_ledger WHERE bridge_id=$1 AND login_id=$2 AND kind=$3`,
+		bridgeID, loginID, kind).Scan(&row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return row, err
+}
+
+// CommitLedgerRow is the host's half of an install's step 2, inside the transaction that writes
+// user_login: only if the account's host row still names base (or there is none and base is ""),
+// it names row. It locks the account's row on PostgreSQL (SQLite transactions are serialized).
+func (s *Store) CommitLedgerRow(ctx context.Context, bridgeID, loginID, kind, row, base string, generation int64) error {
+	if _, inside := s.DB.Execable(ctx).(dbutil.Transaction); !inside {
+		return errors.New("store: an install's host row is written only inside its transaction")
+	}
+	query := `SELECT ledger_row FROM trioditis_login_ledger WHERE bridge_id=$1 AND login_id=$2 AND kind=$3`
+	if s.DB.Dialect == dbutil.Postgres {
+		query += ` FOR UPDATE`
+	}
+	var current string
+	err := s.DB.QueryRow(ctx, query, bridgeID, loginID, kind).Scan(&current)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if base != "" {
+			return ErrLedgerBase
+		}
+		_, err = s.DB.Exec(ctx, `INSERT INTO trioditis_login_ledger (bridge_id, login_id, kind, ledger_row, generation) VALUES ($1, $2, $3, $4, $5)`,
+			bridgeID, loginID, kind, row, generation)
+		return err
+	case err != nil:
+		return err
+	case current != base:
+		return ErrLedgerBase
+	}
+	_, err = s.DB.Exec(ctx, `UPDATE trioditis_login_ledger SET ledger_row=$4, generation=$5 WHERE bridge_id=$1 AND login_id=$2 AND kind=$3 AND ledger_row=$6`,
+		bridgeID, loginID, kind, row, generation, base)
+	return err
+}
+
+// DeleteLedgerRow deletes an account's host row, only while it names row.
+func (s *Store) DeleteLedgerRow(ctx context.Context, bridgeID, loginID, kind, row string) error {
+	_, err := s.DB.Exec(ctx, `DELETE FROM trioditis_login_ledger WHERE bridge_id=$1 AND login_id=$2 AND kind=$3 AND ledger_row=$4`,
+		bridgeID, loginID, kind, row)
+	return err
+}
+
+// HostLedgerRow is one account's host row.
+type HostLedgerRow struct {
+	LoginID    string
+	Kind       string
+	LedgerRow  string
+	Generation int64
+}
+
+// LedgerRows lists a bridge's host rows.
+func (s *Store) LedgerRows(ctx context.Context, bridgeID string) ([]HostLedgerRow, error) {
+	rows, err := s.DB.Query(ctx, `SELECT login_id, kind, ledger_row, generation FROM trioditis_login_ledger WHERE bridge_id=$1 ORDER BY login_id, kind`, bridgeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []HostLedgerRow
+	for rows.Next() {
+		var r HostLedgerRow
+		if err = rows.Scan(&r.LoginID, &r.Kind, &r.LedgerRow, &r.Generation); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// PutLedgerMaterial keeps a ledger row's cleanup material (sealed to the bridge key) under kind,
+// replacing what that row kept under it.
+func (s *Store) PutLedgerMaterial(ctx context.Context, row, kind string, sealed *seal.Envelope) error {
+	data, err := json.Marshal(sealed)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.Exec(ctx, `INSERT INTO trioditis_ledger_material (ledger_row, kind, sealed, created_at) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (ledger_row, kind) DO UPDATE SET sealed=excluded.sealed`, row, kind, string(data), time.Now().UnixMilli())
+	return err
+}
+
+// LedgerMaterialKinds lists the kinds of material a ledger row keeps.
+func (s *Store) LedgerMaterialKinds(ctx context.Context, row string) ([]string, error) {
+	return s.strings(ctx, `SELECT kind FROM trioditis_ledger_material WHERE ledger_row=$1 ORDER BY kind`, row)
+}
+
+// LedgerMaterial is a ledger row's material of kind, or ErrNotFound.
+func (s *Store) LedgerMaterial(ctx context.Context, row, kind string) (*seal.Envelope, error) {
+	return s.envelope(ctx, `SELECT sealed FROM trioditis_ledger_material WHERE ledger_row=$1 AND kind=$2`, row, kind)
+}
+
+// Retryable is a transaction that failed only because another got in its way, and may land if
+// run again from fresh reads: PostgreSQL's serialization_failure (40001) or deadlock_detected
+// (40P01), or a busy SQLite.
+func Retryable(err error) bool {
+	var coded interface{ SQLState() string }
+	if errors.As(err, &coded) {
+		switch coded.SQLState() {
+		case "40001", "40P01":
+			return true
+		}
+	}
+	return err != nil && (strings.Contains(err.Error(), "database is locked") || strings.Contains(err.Error(), "SQLITE_BUSY"))
 }

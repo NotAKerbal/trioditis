@@ -18,7 +18,7 @@ type fakeAuthority struct {
 	reads int
 }
 
-func (a *fakeAuthority) State(ctx context.Context, userID string) (*TrustState, error) {
+func (a *fakeAuthority) State(ctx context.Context, userID, _ string) (*TrustState, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.reads++
@@ -260,8 +260,13 @@ func TestTheTransportClassesEveryRequest(t *testing.T) {
 	if err := do(send, http.MethodGet, "/upload"); CodeOf(err) != CodeSite {
 		t.Fatalf("a request outside the table: %v", err)
 	}
-	if err := do(send, http.MethodPost, "/login/x"); CodeOf(err) != CodeKind {
+	if err := do(send, http.MethodPost, "/login/username"); CodeOf(err) != CodeKind {
 		t.Fatalf("a login step under a send's permit: %v", err)
+	}
+	// Each login step has its own line (3c-2: each is its own site, state-changing or not); a
+	// path the table doesn't list is refused.
+	if err := do(WithPermit(context.Background(), permit("connect")), http.MethodPost, "/login/x"); CodeOf(err) != CodeSite {
+		t.Fatalf("a login path outside the table: %v", err)
 	}
 	if _, ok := hits.Load("GET /upload"); ok {
 		t.Fatal("a refused request reached the provider")

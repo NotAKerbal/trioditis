@@ -85,6 +85,7 @@ type TrustCheck interface {
 	Check(ctx context.Context, userID string) error
 	Binding(ctx context.Context, userID string) (*trustproto.HostBinding, error)
 	BindingFor(ctx context.Context, userID, network string) (*trustproto.HostBinding, error)
+	BindingQuery(ctx context.Context, userID, network, loginID string) (*trustproto.HostBinding, error)
 }
 
 // HistoryGate waits, for a bounded time, until the server has room for more history, and says

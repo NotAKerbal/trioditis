@@ -29,6 +29,9 @@ type Service struct {
 	Limits *Limits
 	Log    zerolog.Logger
 	Now    func() time.Time
+	// Person, if set, finds a ledger write's person by user ID in place of the binding store
+	// (tests whose bindings live elsewhere).
+	Person func(r *http.Request, userID string) (iss, sub string, err error)
 }
 
 func (s *Service) now() time.Time {
@@ -65,6 +68,7 @@ func (s *Service) HostRoutes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/bindings/{userId}", s.handleRead)
 	mux.HandleFunc("GET /v1/fence", s.handleFence)
+	s.LedgerRoutes(mux)
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
 		if _, err := Read(s.Files); err != nil {
 			refuse(w, http.StatusServiceUnavailable, "unavailable")
@@ -231,8 +235,42 @@ func (s *Service) handleRead(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	answer(w, http.StatusOK, trustproto.HostBinding{Iss: b.Iss, Sub: b.Sub, UserID: b.UserID, IK: b.IK, SK: b.SK, KV: b.KV,
-		PinEpoch: b.PinEpoch, Rep: state.Rep, BridgeEpoch: state.BridgeEpoch, Fenced: fenced})
+	out := trustproto.HostBinding{Iss: b.Iss, Sub: b.Sub, UserID: b.UserID, IK: b.IK, SK: b.SK, KV: b.KV,
+		PinEpoch: b.PinEpoch, Rep: state.Rep, BridgeEpoch: state.BridgeEpoch, Fenced: fenced}
+	// The gate's read for an account's own session also names the account: the answer carries its
+	// pointer and whether a row is installing for it, in the same uncached call (3c-2); a login's
+	// effect names its login session, and the answer carries its row's state.
+	q := r.URL.Query()
+	if login, session := q.Get("login"), q.Get("session"); login != "" || session != "" {
+		network := q.Get("network")
+		if network == "" || (login != "" && !tokenish(login, 256)) || (session != "" && !tokenish(session, 128)) {
+			refuse(w, http.StatusBadRequest, "bad_request")
+			return
+		}
+		if login != "" {
+			p, installing, err := s.Store.AccountPointer(r.Context(), network, login)
+			if err != nil {
+				refuse(w, http.StatusServiceUnavailable, "unavailable")
+				return
+			}
+			out.Account = &trustproto.AccountLedger{Row: p.Row, Revision: p.Revision, Installing: installing}
+		}
+		if session != "" {
+			row, err := s.Store.LoginRow(r.Context(), network, session)
+			switch {
+			case errors.Is(err, ErrLedgerNotFound):
+			case err != nil:
+				refuse(w, http.StatusServiceUnavailable, "unavailable")
+				return
+			case row.Iss != b.Iss || row.Sub != b.Sub:
+				// Another person's login session: as far as this person can tell, settled.
+				out.Login = &trustproto.LoginLedger{Row: row.ID, State: LedgerFailed}
+			default:
+				out.Login = &trustproto.LoginLedger{Row: row.ID, State: row.State}
+			}
+		}
+	}
+	answer(w, http.StatusOK, out)
 }
 
 // Limits caps unauthenticated requests per address and in total (token buckets), before any

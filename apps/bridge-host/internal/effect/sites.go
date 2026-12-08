@@ -21,6 +21,18 @@ type Entry struct {
 	Writers []string
 	Roles   []string
 	Kinds   []string
+	// Changes marks a state-changing login step ("Login transactions at the pins"): one that
+	// may leave something at the provider (a session, a device, a registered key or secret, a
+	// spent PIN guess). Its ledger entry has this kind and cleanup policy. A login site without
+	// it (a dial, an acknowledgment) leaves nothing the provider keeps.
+	Changes *Change
+}
+
+// Change is a state-changing step's ledger entry: its kind and its cleanup policy (confirmed,
+// best-effort, manual, or none for the person's own pasted session).
+type Change struct {
+	Kind   string
+	Policy string
 }
 
 // Writers and roles the fixture uses.
@@ -34,7 +46,10 @@ const (
 	TableHookedHTTP    = "hooked/http"
 )
 
-var sendKinds = []string{"send", "edit"}
+var (
+	sendKinds  = []string{"send", "edit"}
+	loginKinds = []string{"connect", "loginInput"}
+)
 
 var registry = map[string]Entry{
 	// The fixture network (internal/testconnector).
@@ -52,7 +67,18 @@ var registry = map[string]Entry{
 	"fixture/ping":       {Class: ClassRead, Writers: []string{WriterFixtureQueue}, Roles: []string{RoleAccount}},
 	"fixture/redeliver":  {Class: ClassRedelivery, Writers: []string{WriterFixtureFrame}, Roles: []string{RoleAccount}},
 	"fixture/upload":     {Class: ClassAct, Writers: []string{TableFixtureHTTP}, Kinds: sendKinds},
-	"fixture/login-step": {Class: ClassLogin, Writers: []string{TableFixtureHTTP}, Kinds: []string{"connect", "loginInput"}},
+	"fixture/login-step": {Class: ClassLogin, Writers: []string{TableFixtureHTTP}, Kinds: loginKinds,
+		Changes: &Change{Kind: "fixture-session", Policy: "confirmed"}},
+	// The fixture's other login styles (3c-2): pasted cookies whose check registers a client, a
+	// key and then a secret registered, and a PIN guess.
+	"fixture/login-cookies": {Class: ClassLogin, Writers: []string{TableFixtureHTTP}, Kinds: loginKinds,
+		Changes: &Change{Kind: "fixture-client", Policy: "best-effort"}},
+	"fixture/login-key": {Class: ClassLogin, Writers: []string{TableFixtureHTTP}, Kinds: loginKinds,
+		Changes: &Change{Kind: "fixture-key", Policy: "confirmed"}},
+	"fixture/login-secret": {Class: ClassLogin, Writers: []string{TableFixtureHTTP}, Kinds: loginKinds,
+		Changes: &Change{Kind: "fixture-secret", Policy: "best-effort"}},
+	"fixture/login-pin": {Class: ClassLogin, Writers: []string{TableFixtureHTTP}, Kinds: loginKinds,
+		Changes: &Change{Kind: "fixture-pin", Policy: "manual"}},
 	// bridgev2's own (third_party/mautrix): the account's install in User.NewLogin.
 	"bridgev2/install": {Class: ClassInstall, Kinds: []string{"connect", "loginInput"}},
 	// The test module built like a fork (testdata/hooked): its own hook, tested from this
@@ -78,7 +104,11 @@ type Route struct {
 var tables = map[string][]Route{
 	TableFixtureHTTP: {
 		{Method: http.MethodPost, Path: "/upload", Site: "fixture/upload"},
-		{Method: http.MethodPost, Path: "/login/", Site: "fixture/login-step"},
+		{Method: http.MethodPost, Path: "/login/username", Site: "fixture/login-step"},
+		{Method: http.MethodPost, Path: "/login/cookies", Site: "fixture/login-cookies"},
+		{Method: http.MethodPost, Path: "/login/key", Site: "fixture/login-key"},
+		{Method: http.MethodPost, Path: "/login/secret", Site: "fixture/login-secret"},
+		{Method: http.MethodPost, Path: "/login/pin", Site: "fixture/login-pin"},
 	},
 	TableHookedHTTP: {
 		{Method: http.MethodGet, Path: "/stream", Site: "hooked/stream"},

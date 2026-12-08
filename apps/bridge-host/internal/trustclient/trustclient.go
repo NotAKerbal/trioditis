@@ -7,6 +7,7 @@
 package trustclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,6 +58,13 @@ func (c *Client) Binding(ctx context.Context, userID string) (*trustproto.HostBi
 // BindingFor reads a person's binding and, in the same call, whether network is fenced (the
 // effect gate's read, 3c).
 func (c *Client) BindingFor(ctx context.Context, userID, network string) (*trustproto.HostBinding, error) {
+	return c.BindingQuery(ctx, userID, network, "")
+}
+
+// BindingQuery is BindingFor that also names an account (its login ID): the answer then carries
+// the account's ledger pointer and whether a row is installing for it (the gate's read for an
+// account's own session, 3c-2).
+func (c *Client) BindingQuery(ctx context.Context, userID, network, loginID string) (*trustproto.HostBinding, error) {
 	if !trustproto.ValidUserID(userID) {
 		return nil, ErrUnbound
 	}
@@ -64,7 +72,11 @@ func (c *Client) BindingFor(ctx context.Context, userID, network string) (*trust
 	defer cancel()
 	target := c.URL + "/v1/bindings/" + url.PathEscape(userID)
 	if network != "" {
-		target += "?network=" + url.QueryEscape(network)
+		q := url.Values{"network": {network}}
+		if loginID != "" {
+			q.Set("login", loginID)
+		}
+		target += "?" + q.Encode()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
@@ -82,6 +94,9 @@ func (c *Client) BindingFor(ctx context.Context, userID, network string) (*trust
 			return nil, ErrUnavailable
 		}
 		if _, err = trustproto.Decode(b.IK); err != nil {
+			return nil, ErrUnavailable
+		}
+		if loginID != "" && b.Account == nil {
 			return nil, ErrUnavailable
 		}
 		return &b, nil
@@ -134,4 +149,75 @@ func (c *Client) Fenced(ctx context.Context, network string) (bool, error) {
 		return false, ErrUnavailable
 	}
 	return answer.Fenced, nil
+}
+
+// Ledger writes a ledger route (POST /v1/ledger/<route>) and returns the row as it stands after
+// the write. A refusal is a *trustproto.LedgerError with its code; a service that didn't answer is
+// ErrUnavailable.
+func (c *Client) Ledger(ctx context.Context, route string, req trustproto.LedgerRequest) (*trustproto.LedgerRow, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+"/v1/ledger/"+route, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	r.Header.Set("Content-Type", "application/json")
+	res, err := c.HTTP.Do(r)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %T", ErrUnavailable, err)
+	}
+	defer res.Body.Close()
+	limited := http.MaxBytesReader(nil, res.Body, 64<<10)
+	switch res.StatusCode {
+	case http.StatusOK:
+		var answer trustproto.LedgerAnswer
+		if err = json.NewDecoder(limited).Decode(&answer); err != nil || answer.Row == nil {
+			return nil, ErrUnavailable
+		}
+		return answer.Row, nil
+	case http.StatusConflict, http.StatusNotFound, http.StatusBadRequest:
+		var refusal struct {
+			Error string `json:"error"`
+		}
+		if err = json.NewDecoder(limited).Decode(&refusal); err != nil || refusal.Error == "" {
+			return nil, fmt.Errorf("%w: status %d", ErrUnavailable, res.StatusCode)
+		}
+		if refusal.Error == "unbound" {
+			return nil, ErrUnbound
+		}
+		return nil, &trustproto.LedgerError{Code: refusal.Error}
+	default:
+		return nil, fmt.Errorf("%w: status %d", ErrUnavailable, res.StatusCode)
+	}
+}
+
+// LedgerRows reads a network's rows in the given states.
+func (c *Client) LedgerRows(ctx context.Context, network string, states ...string) ([]*trustproto.LedgerRow, error) {
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	q := url.Values{"network": {network}}
+	for _, st := range states {
+		q.Add("state", st)
+	}
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+"/v1/ledger/rows?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := c.HTTP.Do(r)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %T", ErrUnavailable, err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%w: status %d", ErrUnavailable, res.StatusCode)
+	}
+	var answer trustproto.LedgerRowsAnswer
+	if err = json.NewDecoder(http.MaxBytesReader(nil, res.Body, 8<<20)).Decode(&answer); err != nil {
+		return nil, ErrUnavailable
+	}
+	return answer.Rows, nil
 }

@@ -224,11 +224,84 @@ index 0000000000000000000000000000000000000000..13a5d5ce5ade0e33bfda9c14af6e5f9e
 +	}
 +	return box.gate.Transport(t.table, t.base).RoundTrip(req)
 +}
+diff --git b/bridgev2/trioditis_ledger.go b/bridgev2/trioditis_ledger.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..f68e31ed3b50eb7c8d27df5198a04d1e3d1b9c12
+--- /dev/null
++++ b/bridgev2/trioditis_ledger.go
+@@ -0,0 +1,67 @@
++// Trioditis: the install commit's hook in this package (ADR 0016 of the v2 repository, phase 3
++// slice 3c-2). An account lives in the host's database (user_login) and its row in the trust
++// service's provider-state ledger, so an install is one commit across two stores, ordered by
++// the account's pointer: step 1 moves the ledger row to installing (Begin), step 2 writes
++// user_login and the host's trioditis_login_ledger row in one database transaction (Commit runs
++// inside it, and refuses an install whose base is no longer the account's), step 3 moves the row
++// to installed and the pointer to it (Finish). The host sets the ledger once per process, before
++// any connector loads; NewLogin fails closed without one, as without the effect gate.
++
++package bridgev2
++
++import (
++	"context"
++	"errors"
++	"sync/atomic"
++
++	"maunium.net/go/mautrix/bridgev2/database"
++)
++
++// LoginLedger is the host's install module.
++type LoginLedger interface {
++	// Begin is step 1, for the login's permit on ctx: it takes the account's lock (and the
++	// session's key locks), which the install keeps until Finish or Abort returns.
++	Begin(ctx context.Context, login *database.UserLogin) (LedgerInstall, error)
++}
++
++// LedgerInstall is one install between its steps.
++type LedgerInstall interface {
++	// Commit runs inside step 2's database transaction, before the user_login write: it
++	// refuses (rolling the transaction back) unless the account's host row still names the
++	// install's base, and writes the host row naming the install's ledger row.
++	Commit(ctx context.Context) error
++	// Finish is step 3, once the transaction has committed. It never fails the install: what
++	// doesn't land now is retried, and the account acts for no one until it does.
++	Finish(ctx context.Context)
++	// Abort settles an install that never committed (step 2 refused or failed, or NewLogin
++	// returned before it).
++	Abort(ctx context.Context)
++}
++
++// ErrLoginLedgerMissing is an install reached with no ledger set: nothing is written.
++var ErrLoginLedgerMissing = errors.New("bridgev2: no login ledger installed")
++
++type loginLedgerBox struct{ ledger LoginLedger }
++
++var loginLedger atomic.Pointer[loginLedgerBox]
++
++// SetLoginLedger sets the ledger, once. It panics on nil and on a second call.
++func SetLoginLedger(l LoginLedger) {
++	if l == nil {
++		panic("bridgev2: SetLoginLedger(nil)")
++	}
++	if !loginLedger.CompareAndSwap(nil, &loginLedgerBox{ledger: l}) {
++		panic("bridgev2: SetLoginLedger called twice")
++	}
++}
++
++// LoginLedgerInstalled says whether the ledger is set.
++func LoginLedgerInstalled() bool { return loginLedger.Load() != nil }
++
++func loginLedgerBegin(ctx context.Context, login *database.UserLogin) (LedgerInstall, error) {
++	box := loginLedger.Load()
++	if box == nil {
++		return nil, ErrLoginLedgerMissing
++	}
++	return box.ledger.Begin(ctx, login)
++}
 diff --git a/bridgev2/userlogin.go b/bridgev2/userlogin.go
-index 06904d1f18261db98b36b4b71fafa073952eef2a..d51170c35f4ed15ca74a8661d7e73dc150a67041 100644
+index 06904d1f18261db98b36b4b71fafa073952eef2a..b365ee78a471ae0165d022c24c656f3a35f9a4d6 100644
 --- a/bridgev2/userlogin.go
 +++ b/bridgev2/userlogin.go
-@@ -192,10 +192,20 @@ type NewLoginParams struct {
+@@ -192,10 +192,39 @@ type NewLoginParams struct {
  //
  // This will automatically call LoadUserLogin after creating the UserLogin object.
  // The load method defaults to the network connector's LoadUserLogin method, but it can be overridden in params.
@@ -246,6 +319,57 @@ index 06904d1f18261db98b36b4b71fafa073952eef2a..d51170c35f4ed15ca74a8661d7e73dc1
 +	} else {
 +		defer lease.End()
 +	}
++	// Trioditis: step 1 of the install commit (3c-2), before anything is written; an install
++	// that doesn't commit settles, and one that does is finished (step 3) once cacheLock is
++	// released, since cacheLock never waits on the trust service.
++	inst, err := loginLedgerBegin(ctx, data)
++	if err != nil {
++		return nil, fmt.Errorf("the account's install was refused: %w", err)
++	}
++	ul, err := user.newLogin(ctx, data, params, inst)
++	if err != nil {
++		inst.Abort(context.WithoutCancel(ctx))
++		return nil, err
++	}
++	inst.Finish(context.WithoutCancel(ctx))
++	return ul, nil
++}
++
++// Trioditis: NewLogin's body, upstream's but for step 2 (its database write is one transaction
++// with the ledger's host row). It returns an error only before that transaction commits.
++func (user *User) newLogin(ctx context.Context, data *database.UserLogin, params *NewLoginParams, inst LedgerInstall) (*UserLogin, error) {
  	data.BridgeID = user.BridgeID
  	data.UserMXID = user.MXID
  	if data.Metadata == nil {
+@@ -287,18 +316,22 @@ func (user *User) NewLogin(ctx context.Context, data *database.UserLogin, params
+ 		ul.Log.Error().Msg("LoadUserLogin didn't fill Client in NewLogin")
+ 		return nil, fmt.Errorf("client not filled by LoadUserLogin")
+ 	}
+-	if doInsert {
+-		err = user.Bridge.DB.UserLogin.Insert(noCancelCtx, ul.UserLogin)
+-		if err != nil {
+-			return nil, err
++	// Trioditis: step 2, user_login and the ledger's host row in one transaction (3c-2).
++	err = user.Bridge.DB.DoTxn(noCancelCtx, nil, func(ctx context.Context) error {
++		if err := inst.Commit(ctx); err != nil {
++			return err
++		}
++		if doInsert {
++			return user.Bridge.DB.UserLogin.Insert(ctx, ul.UserLogin)
+ 		}
++		return ul.Save(ctx)
++	})
++	if err != nil {
++		return nil, err
++	}
++	if doInsert {
+ 		user.Bridge.userLoginsByID[ul.ID] = ul
+ 		user.logins[ul.ID] = ul
+-	} else {
+-		err = ul.Save(noCancelCtx)
+-		if err != nil {
+-			return nil, err
+-		}
+ 	}
+ 	return ul, nil
+ }

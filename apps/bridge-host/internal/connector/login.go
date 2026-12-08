@@ -19,6 +19,7 @@ import (
 
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ids"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ledger"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/protocol"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/signin"
 )
@@ -188,6 +189,13 @@ func (c *Connector) handleLoginSubmit(ctx context.Context, cmd *protocol.Command
 func (s *loginSession) submitInput(ctx context.Context, step *bridgev2.LoginStep, input map[string]string, decoded bool) {
 	var next *bridgev2.LoginStep
 	var err error
+	// At the gate a step's work ends at its grant's deadline (3c-2): a state-changing request
+	// whose answer never comes is cut off there, and the login settles unknown.
+	if p := effect.PermitFrom(ctx); s.c.atGate() && p != nil && p.GrantExp > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, time.Unix(p.GrantExp, 0))
+		defer cancel()
+	}
 	switch step.Type {
 	case bridgev2.LoginStepTypeUserInput:
 		proc, ok := s.process.(bridgev2.LoginProcessUserInput)
@@ -250,7 +258,21 @@ func (c *Connector) handleLoginCancel(ctx context.Context, cmd *protocol.Command
 	if !s.finish() {
 		return nil
 	}
+	c.settleLogin(s.id)
 	return s.end(&protocol.LoginStep{StepID: randomStepID(), Type: protocol.StepCancelled})
+}
+
+// settleLogin settles a login that ended without installing in the provider-state ledger (3c-2),
+// before its end is reported: failed if nothing state-changing of it may have left, else unknown.
+// A row an install has taken (installing, installed) is the install's; the trust service leaves
+// it. If the trust service doesn't answer, the reconciler settles it the same way.
+func (c *Connector) settleLogin(sessionID string) {
+	if !c.atGate() {
+		return
+	}
+	if err := ledger.Process().SettleLogin(c.Bridge.BackgroundCtx, sessionID); err != nil {
+		c.Log.Warn().Str("login_session_id", sessionID).Str("error_type", errorType(err)).Msg("Settling a login in the ledger failed; the reconciler settles it")
+	}
 }
 
 // finish ends the login, unless something else already did. It reports whether this call
@@ -278,6 +300,7 @@ func (s *loginSession) emit(step *protocol.LoginStep) error {
 		if !s.finish() {
 			return nil
 		}
+		s.c.settleLogin(s.id)
 		return s.end(&protocol.LoginStep{StepID: randomStepID(), Type: protocol.StepError, Error: protocol.ErrLoginFailed})
 	}
 	return s.c.emit(s.c.Bridge.BackgroundCtx, &protocol.Event{
@@ -354,6 +377,7 @@ func (s *loginSession) advance(step *bridgev2.LoginStep, err error) {
 		if errors.Is(err, context.DeadlineExceeded) {
 			code = protocol.ErrTimeout
 		}
+		s.c.settleLogin(s.id)
 		// The person is told first, so looking into the error for the log can't hold that up.
 		emitErr := s.end(&protocol.LoginStep{StepID: randomStepID(), Type: protocol.StepError, Error: code})
 		// Only what the error is made of is logged, never its text: a connector's error text can
@@ -561,6 +585,7 @@ func (c *Connector) endLoginWithError(ctx context.Context, userID, loginSessionI
 	if raw, ok := c.logins.LoadAndDelete(loginSessionID); ok {
 		raw.(*loginSession).finish()
 	}
+	c.settleLogin(loginSessionID)
 	return c.endLogin(ctx, userID, loginSessionID, &protocol.LoginStep{StepID: randomStepID(), Type: protocol.StepError, Error: code})
 }
 
@@ -569,4 +594,10 @@ func (c *Connector) endLoginWithError(ctx context.Context, userID, loginSessionI
 func (c *Connector) forgetLogin(id string) {
 	c.endedLogins.Store(id, struct{}{})
 	c.logins.Delete(id)
+}
+
+// LoginLive says a login session is running in this process (the reconciler leaves its row).
+func (c *Connector) LoginLive(session string) bool {
+	_, ok := c.logins.Load(session)
+	return ok
 }

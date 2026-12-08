@@ -22,6 +22,7 @@ import (
 
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ids"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ledger"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/media"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/protocol"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/seal"
@@ -560,7 +561,7 @@ func (c *Connector) handleSend(ctx context.Context, cmd *protocol.Command, check
 	if err != nil {
 		return err
 	}
-	pending := &pendingCommand{kind: pendingSend, owner: t.owner, clientMessageID: cmd.ClientMessageID, commandID: cmd.CommandID, notAfter: cmd.NotAfter, permit: permitFor(cmd)}
+	pending := &pendingCommand{kind: pendingSend, owner: t.owner, clientMessageID: cmd.ClientMessageID, commandID: cmd.CommandID, notAfter: cmd.NotAfter, permit: accountPermit(cmd, t)}
 	if cmd.Type == protocol.CommandEdit {
 		pending.kind, pending.targetEventID = pendingEdit, cmd.TargetEventID
 		edit := *content
@@ -624,7 +625,7 @@ func (c *Connector) handleReact(ctx context.Context, cmd *protocol.Command, chec
 		return nil
 	}
 	eventID := ids.CommandEventID(cmd.UserID, cmd.CommandID)
-	pending := &pendingCommand{kind: pendingReact, owner: t.owner, targetEventID: cmd.TargetEventID, key: reactionKey(cmd.Key), permit: permitFor(cmd)}
+	pending := &pendingCommand{kind: pendingReact, owner: t.owner, targetEventID: cmd.TargetEventID, key: reactionKey(cmd.Key), permit: accountPermit(cmd, t)}
 	c.trackPending(eventID, pending)
 	c.startTimeout(eventID, pending)
 	res := c.queue(ctx, t, &event.Event{
@@ -650,7 +651,7 @@ func (c *Connector) handleRedact(ctx context.Context, cmd *protocol.Command, che
 	}
 	redacts := id.EventID(cmd.TargetEventID)
 	// A successful unreact is reported as reactionRemove, which the key distinguishes.
-	pending := &pendingCommand{kind: pendingRedact, owner: t.owner, targetEventID: cmd.TargetEventID, permit: permitFor(cmd)}
+	pending := &pendingCommand{kind: pendingRedact, owner: t.owner, targetEventID: cmd.TargetEventID, permit: accountPermit(cmd, t)}
 	if cmd.Type == protocol.CommandUnreact {
 		if cmd.Key == "" {
 			return badRequest("key is required")
@@ -723,7 +724,7 @@ func (c *Connector) handleMarkRead(ctx context.Context, cmd *protocol.Command, c
 		}},
 	}
 	evt.Mautrix.EventSource = event.SourceEphemeral
-	c.queueEphemeral(evt, permitFor(cmd))
+	c.queueEphemeral(evt, accountPermit(cmd, t))
 	return nil
 }
 
@@ -741,7 +742,7 @@ func (c *Connector) handleTyping(ctx context.Context, cmd *protocol.Command, che
 		Content: event.Content{Parsed: &event.TypingEventContent{UserIDs: typing}},
 	}
 	evt.Mautrix.EventSource = event.SourceEphemeral
-	c.queueEphemeral(evt, permitFor(cmd))
+	c.queueEphemeral(evt, accountPermit(cmd, t))
 	return nil
 }
 
@@ -750,7 +751,14 @@ func (c *Connector) handleLogout(ctx context.Context, cmd *protocol.Command, che
 	if err != nil || check {
 		return err
 	}
-	go t.login.Logout(c.Bridge.BackgroundCtx)
+	go func() {
+		t.login.Logout(c.Bridge.BackgroundCtx)
+		// The account's ledger row is cleaned once its session is logged out and its user_login
+		// deleted (3c-2).
+		if err := ledger.Process().Disconnected(c.Bridge.BackgroundCtx, string(t.login.ID)); err != nil {
+			c.Log.Warn().Str("error_type", errorType(err)).Msg("Settling a disconnected account's ledger row failed; the reconciler settles it")
+		}
+	}()
 	return nil
 }
 
@@ -783,7 +791,7 @@ func (c *Connector) handleSyncContacts(ctx context.Context, cmd *protocol.Comman
 		return err
 	}
 	o := &owner{userID: cmd.UserID, login: t.login.ID, loginID: cmd.LoginID}
-	permit := permitFor(cmd)
+	permit := accountPermit(cmd, t)
 	go func() {
 		if requester, ok := t.login.Client.(ContactSyncRequester); ok {
 			if err := requester.RequestContactSync(effect.WithPermit(c.Bridge.BackgroundCtx, permit)); err != nil {
@@ -1123,7 +1131,7 @@ func (c *Connector) handleBackfill(ctx context.Context, cmd *protocol.Command, c
 		return nil
 	}
 	o := t.owner
-	permit := permitFor(cmd)
+	permit := accountPermit(cmd, t)
 	go func() {
 		bgCtx := c.Bridge.BackgroundCtx
 		more := false

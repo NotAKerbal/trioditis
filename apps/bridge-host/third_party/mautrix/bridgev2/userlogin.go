@@ -206,6 +206,25 @@ func (user *User) NewLogin(ctx context.Context, data *database.UserLogin, params
 	} else {
 		defer lease.End()
 	}
+	// Trioditis: step 1 of the install commit (3c-2), before anything is written; an install
+	// that doesn't commit settles, and one that does is finished (step 3) once cacheLock is
+	// released, since cacheLock never waits on the trust service.
+	inst, err := loginLedgerBegin(ctx, data)
+	if err != nil {
+		return nil, fmt.Errorf("the account's install was refused: %w", err)
+	}
+	ul, err := user.newLogin(ctx, data, params, inst)
+	if err != nil {
+		inst.Abort(context.WithoutCancel(ctx))
+		return nil, err
+	}
+	inst.Finish(context.WithoutCancel(ctx))
+	return ul, nil
+}
+
+// Trioditis: NewLogin's body, upstream's but for step 2 (its database write is one transaction
+// with the ledger's host row). It returns an error only before that transaction commits.
+func (user *User) newLogin(ctx context.Context, data *database.UserLogin, params *NewLoginParams, inst LedgerInstall) (*UserLogin, error) {
 	data.BridgeID = user.BridgeID
 	data.UserMXID = user.MXID
 	if data.Metadata == nil {
@@ -297,18 +316,22 @@ func (user *User) NewLogin(ctx context.Context, data *database.UserLogin, params
 		ul.Log.Error().Msg("LoadUserLogin didn't fill Client in NewLogin")
 		return nil, fmt.Errorf("client not filled by LoadUserLogin")
 	}
-	if doInsert {
-		err = user.Bridge.DB.UserLogin.Insert(noCancelCtx, ul.UserLogin)
-		if err != nil {
-			return nil, err
+	// Trioditis: step 2, user_login and the ledger's host row in one transaction (3c-2).
+	err = user.Bridge.DB.DoTxn(noCancelCtx, nil, func(ctx context.Context) error {
+		if err := inst.Commit(ctx); err != nil {
+			return err
 		}
+		if doInsert {
+			return user.Bridge.DB.UserLogin.Insert(ctx, ul.UserLogin)
+		}
+		return ul.Save(ctx)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if doInsert {
 		user.Bridge.userLoginsByID[ul.ID] = ul
 		user.logins[ul.ID] = ul
-	} else {
-		err = ul.Save(noCancelCtx)
-		if err != nil {
-			return nil, err
-		}
 	}
 	return ul, nil
 }

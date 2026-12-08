@@ -210,7 +210,26 @@ const (
 	CodeRevoked          = "revoked"
 	CodeCrossing         = "crossing"
 	CodeNotCrossed       = "not_crossed"
+	// CodeLedger is a login whose ledger row refused the effect (it settled, or the ledger
+	// didn't answer), or an account whose two stores don't agree (3c-2).
+	CodeLedger = "ledger"
 )
+
+// identityKey carries a state-changing login step's identity: the fingerprint digest of the
+// provider's identifier for exactly the thing the step leaves, where the host knows it before the
+// step (a key it made, a device it registers), so the ledger holds it even if the answer is lost.
+type identityKey struct{}
+
+// WithIdentity names the identity of the state-changing step about to run on ctx.
+func WithIdentity(ctx context.Context, digest string) context.Context {
+	return context.WithValue(ctx, identityKey{}, digest)
+}
+
+// IdentityFrom is the identity ctx names, or "".
+func IdentityFrom(ctx context.Context) string {
+	d, _ := ctx.Value(identityKey{}).(string)
+	return d
+}
 
 func refuse(site Site, code string) error { return &Refusal{Code: code, Site: site.name} }
 
@@ -236,3 +255,28 @@ var (
 	// acknowledging (stuck, until `bridge-fence recover`).
 	AckLimit = 2 * time.Second
 )
+
+// InstallSession is the session an install holds (3c-2), named by the connector on NewLogin's
+// context: its ledger entry's kind and cleanup policy, its origin (made by the login, or the
+// person's own pasted session), its identity (the session's canonical fingerprint digest) and
+// the secret material a cleanup of it would need, if any.
+type InstallSession struct {
+	Kind     string
+	Policy   string
+	Origin   string
+	Identity string
+	Material []byte
+}
+
+type installKey struct{}
+
+// WithInstallSession names the session the install on ctx holds.
+func WithInstallSession(ctx context.Context, s InstallSession) context.Context {
+	return context.WithValue(ctx, installKey{}, s)
+}
+
+// InstallSessionFrom is the session ctx names.
+func InstallSessionFrom(ctx context.Context) (InstallSession, bool) {
+	s, ok := ctx.Value(installKey{}).(InstallSession)
+	return s, ok
+}
