@@ -119,6 +119,8 @@ export interface ChatEvent extends EventBase {
   deleted?: boolean
   /** The network says this chat is a message request the person hasn't accepted. */
   isRequest?: boolean
+  /** The chat's incarnation on its bridge host, retired when it's deleted (phase 3 gap 17). */
+  incarnation?: number
 }
 
 export interface ContactEvent extends EventBase {
@@ -324,6 +326,12 @@ export type BridgeCommand = CommandBase &
     | { type: 'backfill'; portalId: string; beforeEventId?: string; limit: number }
     | { type: 'syncContacts' }
     | { type: 'startChat'; requestId: string; ghostId?: string; sealed?: Envelope }
+    /**
+     * Core mode's only command (ADR 0016 of the v2 repository, phase 3 slice 3b): a device's
+     * signed command and its Core grant as one opaque string. The bridge host reads nothing else
+     * of the body.
+     */
+    | { type: 'signed'; signed: string }
   )
 
 export interface RecipientKeys {

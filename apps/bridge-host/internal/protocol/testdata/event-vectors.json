@@ -883,6 +883,12 @@
               "type": "boolean"
             },
             "optional": true
+          },
+          "incarnation": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": true
           }
         }
       },
@@ -2573,7 +2579,8 @@
         },
         "parentPortalId": "parentPortalId-1",
         "deleted": true,
-        "isRequest": true
+        "isRequest": true,
+        "incarnation": 1
       }
     },
     {
@@ -2622,7 +2629,8 @@
         },
         "parentPortalId": "parentPortalId-1",
         "deleted": true,
-        "isRequest": true
+        "isRequest": true,
+        "incarnation": 1
       }
     },
     {
@@ -2648,7 +2656,8 @@
         },
         "parentPortalId": "parentPortalId-1",
         "deleted": true,
-        "isRequest": true
+        "isRequest": true,
+        "incarnation": 1
       }
     },
     {
@@ -2674,7 +2683,8 @@
         },
         "parentPortalId": "parentPortalId-1",
         "deleted": true,
-        "isRequest": true
+        "isRequest": true,
+        "incarnation": 1
       }
     },
     {
@@ -2700,7 +2710,8 @@
         },
         "parentPortalId": "parentPortalId-1",
         "deleted": true,
-        "isRequest": true
+        "isRequest": true,
+        "incarnation": 1
       }
     },
     {

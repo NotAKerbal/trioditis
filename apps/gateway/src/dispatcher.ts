@@ -95,6 +95,7 @@ export class Dispatcher {
       ...(command.loginId ? { loginId: command.loginId } : {}),
       ...command.payload,
       ...(command.sealed ? { sealed: command.sealed } : {}),
+      ...(command.signed ? { signed: command.signed } : {}),
       ...(command.notAfter !== undefined ? { notAfter: command.notAfter } : {}),
     } as BridgeCommand
     let response: Response

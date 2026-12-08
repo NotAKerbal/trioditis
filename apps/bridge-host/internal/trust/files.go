@@ -73,6 +73,9 @@ var (
 // anything else) refuses the whole file.
 var publicMembers = map[string]bool{"kty": true, "crv": true, "x": true, "y": true, "kid": true, "alg": true, "use": true}
 
+// Strict is strict, for the bridge hosts' signed commands (phase 3 slice 3b).
+func Strict(data []byte, out any) error { return strict(data, out) }
+
 // strict decodes one JSON value into out: no unknown members, nothing after it, and no member
 // named twice in any object at any depth (encoding/json would keep the last one silently, so a
 // file could carry a private key in an earlier copy of a member that's checked only as read).

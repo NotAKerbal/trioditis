@@ -131,7 +131,8 @@
       "optional": [
         "parentPortalId",
         "deleted",
-        "isRequest"
+        "isRequest",
+        "incarnation"
       ],
       "values": {
         "kind": [

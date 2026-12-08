@@ -446,6 +446,8 @@ export const claimCommands = mutation({
       loginId: v.optional(v.string()),
       payload: commandPayload,
       sealed: v.optional(envelope),
+      /** Core mode: the device's signed command and grant, relayed as they are. */
+      signed: v.optional(v.string()),
       notAfter: v.optional(v.number()),
     }),
   ),
@@ -628,7 +630,8 @@ export const claimCommands = mutation({
         network: command.network,
         ...(command.loginId ? { loginId: command.loginId } : {}),
         payload: command.payload,
-        ...(payload ? { sealed: payload.sealed } : {}),
+        ...(payload?.sealed ? { sealed: payload.sealed } : {}),
+        ...(payload?.signed ? { signed: payload.signed } : {}),
         ...(command.expiresAt !== undefined ? { notAfter: command.expiresAt } : {}),
       })
     }

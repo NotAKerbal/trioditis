@@ -85,6 +85,11 @@ type Event struct {
 	// RequestID is the startChat request a chatStarted event answers.
 	RequestID string `json:"requestId,omitempty"`
 
+	// Incarnation is a chat's incarnation (ADR 0016 of the v2 repository, phase 3 gap 17): the
+	// host's own count for the portal, retired when the chat is deleted, so a chat made again
+	// under the same network identifier is never the one a command signed earlier named.
+	Incarnation int64 `json:"incarnation,omitempty"`
+
 	// bare marks a stand-in for a journal event too big to send: only the fields every event
 	// has are written, so the gateway quarantines it instead of refusing the whole batch.
 	bare bool
@@ -167,6 +172,8 @@ func (e *Event) field(name string) (any, bool) {
 		return e.More, e.More != nil
 	case "requestId":
 		return str(e.RequestID)
+	case "incarnation":
+		return e.Incarnation, e.Incarnation != 0
 	}
 	return nil, false
 }
@@ -446,6 +453,28 @@ type Command struct {
 	// start a chat with, when it isn't a sealed identifier.
 	RequestID string `json:"requestId,omitempty"`
 	GhostID   string `json:"ghostId,omitempty"`
+
+	// Signed, in core mode, is the only thing the host reads of a relayed command (type
+	// `signed`): the device's canonical command, SK's signature and the Core grant, with the
+	// sealed payload the command names, as one opaque string Messages' backend relays (ADR 0016
+	// of the v2 repository, phase 3 slice 3b). Every other field of the relayed body is dropped.
+	Signed string `json:"signed,omitempty"`
+	// Admitted is what a signed command was admitted under, kept with it in the queue (never
+	// relayed: the host sets it), so the last check before it runs compares the same things.
+	Admitted *Admission `json:"admitted,omitempty"`
+}
+
+// Admission is the person, epochs and grant a signed command was admitted under.
+type Admission struct {
+	Kind        string `json:"kind"`
+	Iss         string `json:"iss"`
+	Sub         string `json:"sub"`
+	Rep         int64  `json:"rep"`
+	BridgeEpoch int64  `json:"bridgeEpoch"`
+	PinEpoch    int64  `json:"pinEpoch"`
+	KV          int64  `json:"kv"`
+	// GrantExp is the grant's absolute deadline (seconds since the epoch): nothing runs after it.
+	GrantExp int64 `json:"grantExp"`
 }
 
 // Command types.
@@ -466,6 +495,9 @@ const (
 	CommandSyncContacts = "syncContacts"
 	// CommandStartChat opens a direct chat with a contact or a phone number, email or username.
 	CommandStartChat = "startChat"
+	// CommandSigned is core mode's only command type: a device's signed command and its Core
+	// grant, relayed as one opaque payload (Command.Signed).
+	CommandSigned = "signed"
 )
 
 // LoginSubmitPlaintext is what a sealed loginSubmit envelope holds.

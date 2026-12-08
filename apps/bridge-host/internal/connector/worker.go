@@ -3,12 +3,10 @@ package connector
 import (
 	"context"
 	"errors"
-	"net/http"
 	"time"
 
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/protocol"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/store"
-	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/trustclient"
 )
 
 // Commands are stored, payload included, before the gateway is told 202, and a worker runs
@@ -25,14 +23,14 @@ import (
 // Submit checks a command, stores it and wakes the worker. It returns nil once the command
 // is stored (or was stored before, for a repeated command ID); the caller then answers 202.
 func (c *Connector) Submit(ctx context.Context, cmd *protocol.Command) error {
+	// Core mode: only a device's signed command with its Core grant, through the one verifier
+	// (verify.go); nothing the relay says beside it is read.
+	if c.Trust != nil {
+		return c.submitSigned(ctx, cmd)
+	}
 	// A command ID seen before is acknowledged as it is: checking it again could refuse a
 	// command that has already run (its login step has moved on, say).
 	if seen, err := c.Store.HasCommand(ctx, cmd.CommandID); err != nil || seen {
-		return err
-	}
-	// Core mode: nothing is admitted for someone without a binding, or while the trust service
-	// doesn't answer.
-	if err := c.trustCheck(ctx, cmd); err != nil {
 		return err
 	}
 	if err := c.Prepare(ctx, cmd); err != nil {
@@ -43,23 +41,6 @@ func (c *Connector) Submit(ctx context.Context, cmd *protocol.Command) error {
 	}
 	c.wakeWorker()
 	return nil
-}
-
-// trustCheck is the binding check, as a refusal the command's sender sees by its code: 503
-// while the trust service doesn't answer, 403 without a binding.
-func (c *Connector) trustCheck(ctx context.Context, cmd *protocol.Command) error {
-	if c.Trust == nil {
-		return nil
-	}
-	err := c.Trust.Check(ctx, cmd.UserID)
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, trustclient.ErrUnbound):
-		return &CommandError{Status: http.StatusForbidden, Code: protocol.ErrUnbound, Detail: "the person has no binding"}
-	default:
-		return &CommandError{Status: http.StatusServiceUnavailable, Code: protocol.ErrTrustUnavailable, Detail: "the trust service didn't answer"}
-	}
 }
 
 func (c *Connector) wakeWorker() {
@@ -183,12 +164,16 @@ func (c *Connector) execute(ctx context.Context, cmd *protocol.Command) {
 	log := c.Log.With().Str("command_id", cmd.CommandID).Str("command_type", cmd.Type).Logger()
 	// The last check before the connector has it (core mode): the binding again, so a trust
 	// service that stopped answering after admission refuses it here, before anything reaches
-	// the network. (3c's effect gate moves the deciding check to the provider boundary.)
-	err := c.trustCheck(ctx, cmd)
+	// the network; the epochs and key version it was admitted under, and its grant's deadline
+	// (3b). (3c's effect gate moves the deciding check to the provider boundary.)
+	var err error
+	if c.Trust != nil {
+		err = c.lastCheck(ctx, cmd)
+	}
 	if err != nil {
 		var cmdErr *CommandError
 		if errors.As(err, &cmdErr) {
-			log.Info().Str("code", cmdErr.Code).Msg("Command refused at its last check: the binding")
+			log.Info().Str("code", cmdErr.Code).Str("reason", cmdErr.Detail).Msg("Command refused at its last check")
 		}
 	} else {
 		err = c.HandleCommand(ctx, cmd)

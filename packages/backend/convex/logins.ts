@@ -4,6 +4,7 @@ import { BRIDGE_HOST_STALE_MS, NETWORK_INFO } from '@trioditis/core'
 import { mutation, query, type QueryCtx } from './_generated/server'
 import { requireSessionIfGiven } from './lib/session'
 import { requireMember } from './lib/access'
+import { refuseInCoreMode } from './lib/coreIdentity'
 import { backupsOf, keyState } from './keys'
 import { hmacBase64url, randomToken, sha256Hex } from './lib/hash'
 import { audit } from './lib/audit'
@@ -309,6 +310,8 @@ export const cancel = mutation({
   args: { loginSessionId: v.id('loginSessions') },
   returns: v.union(v.literal('cancelled'), v.literal('complete'), v.literal('error')),
   handler: async (ctx, { loginSessionId }) => {
+    // Core mode: the person cancels or disconnects by a signed command (commands.relay).
+    refuseInCoreMode()
     const member = await requireMember(ctx)
     const session = await ctx.db.get(loginSessionId)
     if (!session || session.userId !== member.userId) throw new ConvexError('That login doesn’t exist.')
@@ -332,6 +335,8 @@ export const logout = mutation({
   args: { networkAccountId: v.id('networkAccounts') },
   returns: v.union(v.literal('queued'), v.literal('pending'), v.literal('loggedOut')),
   handler: async (ctx, { networkAccountId }) => {
+    // Core mode: the person cancels or disconnects by a signed command (commands.relay).
+    refuseInCoreMode()
     const member = await requireMember(ctx)
     const account = await ctx.db.get(networkAccountId)
     if (!account || account.userId !== member.userId) throw new ConvexError('That account doesn’t exist.')

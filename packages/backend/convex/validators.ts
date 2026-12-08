@@ -195,6 +195,12 @@ export const bridgeEvent = v.union(
     deleted: v.optional(v.boolean()),
     /** The network says this chat is a message request the person hasn't accepted. */
     isRequest: v.optional(v.boolean()),
+    /**
+     * The chat's incarnation on its bridge host (ADR 0016 of the v2 repository, phase 3 gap 17):
+     * retired when the chat is deleted, so a chat made again under the same network identifier
+     * has a new one. A signed command names it, and the host refuses any other.
+     */
+    incarnation: v.optional(v.number()),
   }),
   v.object({ ...base, type: v.literal('contact'), ghostId: v.string(), sealed: envelope }),
   v.object({ ...base, type: v.literal('contactIdentifiers'), ghostId: v.string(), sealed: envelope }),
@@ -333,6 +339,12 @@ export const commandPayload = v.union(
     beforeEventId: v.optional(v.string()),
     limit: v.number(),
   }),
+  /**
+   * Core mode's only command (ADR 0016 of the v2 repository, phase 3 slice 3b): a device's signed
+   * command and its Core grant, relayed as one opaque payload (`outboxPayloads.signed`). The
+   * backend reads nothing in it.
+   */
+  v.object({ type: v.literal('signed') }),
 )
 export type CommandPayload = Infer<typeof commandPayload>
 

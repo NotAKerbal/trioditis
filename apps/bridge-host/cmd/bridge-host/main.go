@@ -125,7 +125,11 @@ func main() {
 	// binding comes from the trust service and nothing else, so a host told it is in core mode
 	// without one refuses to start rather than seal to keys the gateway names.
 	cfg.TrustURL = os.Getenv("TRIODITIS_TRUST_URL")
+	cfg.TrustFiles = os.Getenv("TRIODITIS_TRUST_FILES")
 	if err := coreMode(os.Getenv("TRIODITIS_IDENTITY"), cfg.TrustURL, *devKeys); err != nil {
+		log.Fatal().Err(err).Msg("Refusing to start")
+	}
+	if err := coreFiles(cfg.TrustURL, cfg.TrustFiles); err != nil {
 		log.Fatal().Err(err).Msg("Refusing to start")
 	}
 	cfg.HoldCommands = spec.HoldCommands
@@ -408,6 +412,21 @@ func (lr *lineReader) next(ctx context.Context) (string, error) {
 // coreMode is what a host in core mode needs before it starts: the trust service's host
 // listener as an http(s) URL with a host, and never --dev-keys, which would seal to a key kept
 // on this machine and leave every command unchecked against a binding.
+// coreFiles: a host in core mode verifies every command itself (phase 3 slice 3b), with Core's
+// bridge JWKS, the issuer and the epochs from the deployment's trust files, so it needs their
+// folder, and a host that isn't in core mode has no use for one.
+func coreFiles(trustURL, dir string) error {
+	switch {
+	case trustURL != "" && dir == "":
+		return errors.New("TRIODITIS_TRUST_URL is set, so TRIODITIS_TRUST_FILES (the trust files' folder) is required")
+	case trustURL == "" && dir != "":
+		return errors.New("TRIODITIS_TRUST_FILES is set without TRIODITIS_TRUST_URL")
+	case dir != "" && !filepath.IsAbs(dir):
+		return errors.New("TRIODITIS_TRUST_FILES is an absolute path")
+	}
+	return nil
+}
+
 func coreMode(identity, trustURL string, devKeys bool) error {
 	if identity != "core" {
 		return nil

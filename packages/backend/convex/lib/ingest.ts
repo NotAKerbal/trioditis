@@ -522,6 +522,9 @@ async function applyChat(ctx: MutationCtx, event: Extract<BridgeEventDoc, { type
     ...(event.isRequest === true && chat.isRequest === undefined ? { isRequest: true } : {}),
     ...(event.parentPortalId ? { parentPortalId: event.parentPortalId } : {}),
     ...(event.deleted ? { deleted: true } : {}),
+    ...(event.incarnation !== undefined && event.incarnation > (chat.incarnation ?? 0)
+      ? { incarnation: event.incarnation }
+      : {}),
   })
 }
 

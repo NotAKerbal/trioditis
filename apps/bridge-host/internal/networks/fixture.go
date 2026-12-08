@@ -4,6 +4,7 @@ package networks
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"time"
@@ -65,6 +66,21 @@ func init() {
 						}
 						return nil
 					})
+					// <dir>/delete-chat deletes the markers' chat for every login, as when the person
+					// deletes it on their phone: its incarnation retires, and the next marker makes
+					// it again under a new one (phase 3 slice 3b, gap 17).
+					deleteChat := filepath.Join(queue.dir, "delete-chat")
+					if _, statErr := os.Stat(deleteChat); statErr == nil {
+						for _, login := range logins {
+							if delErr := n.DeleteChat(login.ID, fixtureChat); delErr != nil {
+								log.Warn().Err(delErr).Msg("Fixture: deleting the chat failed")
+							}
+						}
+						_ = os.Remove(deleteChat)
+					}
+					// What reached the connector, by kind and count only (never content): a check
+					// that nothing a refused command named was ever handed to the network (3b).
+					writeCalls(queue.dir, n.Calls())
 					// Counts only: a marker is message text, which is never logged.
 					if err != nil {
 						log.Warn().Err(err).Int("delivered", delivered).Msg("Fixture: delivering markers failed; trying again")
@@ -79,4 +95,16 @@ func init() {
 			}
 		},
 	})
+}
+
+// writeCalls replaces <dir>/connector-calls.json with the connector's call counts.
+func writeCalls(dir string, calls map[string]int64) {
+	data, err := json.Marshal(calls)
+	if err != nil {
+		return
+	}
+	tmp := filepath.Join(dir, ".connector-calls.json")
+	if os.WriteFile(tmp, data, 0o644) == nil {
+		_ = os.Rename(tmp, filepath.Join(dir, "connector-calls.json"))
+	}
 }

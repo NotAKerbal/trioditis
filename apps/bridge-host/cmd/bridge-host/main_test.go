@@ -179,6 +179,25 @@ func TestCoreMode(t *testing.T) {
 	}
 }
 
+// A host in core mode verifies commands itself with the deployment's trust files (3b): it needs
+// their folder, as an absolute path, and one outside core mode has none.
+func TestCoreFiles(t *testing.T) {
+	for name, c := range map[string]struct {
+		url, dir string
+		ok       bool
+	}{
+		"neither":             {"", "", true},
+		"both":                {"http://bridge-trust-hosts:8621", "/trust", true},
+		"a URL without files": {"http://bridge-trust-hosts:8621", "", false},
+		"files without a URL": {"", "/trust", false},
+		"a relative folder":   {"http://bridge-trust-hosts:8621", "trust", false},
+	} {
+		if err := coreFiles(c.url, c.dir); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // A host told it's in core mode with --dev-keys refuses to start, even with a trust URL: it
 // would seal to keys kept on this machine and check no command against a binding.
 func TestCoreModeRefusesDevKeysAtStartup(t *testing.T) {

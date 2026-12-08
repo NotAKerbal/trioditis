@@ -309,6 +309,11 @@ export default defineSchema({
     pinned: v.boolean(),
     archived: v.boolean(),
     mutedUntil: v.optional(v.number()),
+    /**
+     * The chat's incarnation on its bridge host (phase 3 gap 17), as its last chat event said:
+     * what a device's signed command names. Never lowered by an older event.
+     */
+    incarnation: v.optional(v.number()),
     deleted: v.optional(v.boolean()),
     /** Unread messages the bridge host flagged as mentioning the person. */
     mentionCount: v.optional(v.number()),
@@ -775,7 +780,12 @@ export default defineSchema({
    */
   outboxPayloads: defineTable({
     commandId: v.id('outbox'),
-    sealed: envelope,
+    sealed: v.optional(envelope),
+    /**
+     * Core mode: a device's signed command with its Core grant, as one opaque string the bridge
+     * host verifies (`commands.relay`). Deleted with the rest, at the grant's deadline at the latest.
+     */
+    signed: v.optional(v.string()),
   }).index('by_command', ['commandId']),
 
   /** Where the last command claim stopped scanning, so the next one carries on from there. */

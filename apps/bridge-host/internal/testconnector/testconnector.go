@@ -72,6 +72,7 @@ type Network struct {
 	maxReactions  atomic.Int32
 
 	lock     sync.Mutex
+	calls    map[string]int64
 	sent     []Sent
 	history  map[networkid.PortalID][]HistoryMessage
 	pictures map[networkid.UserID][]byte
@@ -86,6 +87,30 @@ func New() *Network {
 }
 
 func (n *Network) SetSendMode(mode SendMode) { n.mode.Store(int32(mode)) }
+
+// call counts one call of the network's Matrix-side API by kind (never its content), so a check
+// can tell whether anything reached the connector.
+func (n *Network) call(kind string) {
+	n.lock.Lock()
+	defer n.lock.Unlock()
+	if n.calls == nil {
+		n.calls = make(map[string]int64)
+	}
+	n.calls[kind]++
+}
+
+// Calls is how many times each kind of call reached the connector: message, edit, reaction,
+// reactionRemove, redaction, readReceipt, typing, fetchMessages, resolveIdentifier, loginStart
+// and loginInput.
+func (n *Network) Calls() map[string]int64 {
+	n.lock.Lock()
+	defer n.lock.Unlock()
+	out := make(map[string]int64, len(n.calls))
+	for k, v := range n.calls {
+		out[k] = v
+	}
+	return out
+}
 
 // Sent returns everything sent so far.
 func (n *Network) Sent() []Sent {
@@ -138,6 +163,7 @@ type login struct {
 }
 
 func (l *login) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
+	l.n.call("loginStart")
 	// A fixed step ID (TxnID, which the host reports as the step's): a check driving the fixture's
 	// login with commands alone, as a hostile backend would, can answer it without reading the
 	// journal (ADR 0016 of the v2 repository, phase 3 slice 3a).
@@ -150,6 +176,7 @@ func (l *login) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
 }
 
 func (l *login) SubmitUserInput(ctx context.Context, input map[string]string) (*bridgev2.LoginStep, error) {
+	l.n.call("loginInput")
 	username := input["username"]
 	if username == "" {
 		return nil, errors.New("a username is required")
@@ -189,6 +216,7 @@ var (
 // ResolveIdentifier finds a user by ID, or by "testnet:<id>". "nobody" is no one, so a
 // test can see a not-found answer. The direct chat with a user is "dm-<id>".
 func (c *Client) ResolveIdentifier(ctx context.Context, identifier string, createChat bool) (*bridgev2.ResolveIdentifierResponse, error) {
+	c.n.call("resolveIdentifier")
 	user := networkid.UserID(strings.TrimPrefix(identifier, "testnet:"))
 	if user == "" || user == "nobody" {
 		return nil, nil
@@ -377,6 +405,7 @@ func (c *Client) sendResult(ctx context.Context) error {
 }
 
 func (c *Client) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (*bridgev2.MatrixMessageResponse, error) {
+	c.n.call("message")
 	if err := c.sendResult(ctx); err != nil {
 		return nil, err
 	}
@@ -395,6 +424,7 @@ func (c *Client) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMe
 }
 
 func (c *Client) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixEdit) error {
+	c.n.call("edit")
 	if err := c.sendResult(ctx); err != nil {
 		return err
 	}
@@ -415,6 +445,7 @@ func (c *Client) PreHandleMatrixReaction(ctx context.Context, msg *bridgev2.Matr
 }
 
 func (c *Client) HandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixReaction) (*database.Reaction, error) {
+	c.n.call("reaction")
 	if err := c.wait(ctx); err != nil {
 		return nil, err
 	}
@@ -432,22 +463,27 @@ func (n *Network) SetMaxReactions(max int) { n.maxReactions.Store(int32(max)) }
 func (n *Network) Reactions() int64 { return n.reactions.Load() }
 
 func (c *Client) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev2.MatrixReactionRemove) error {
+	c.n.call("reactionRemove")
 	return nil
 }
 
 func (c *Client) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.MatrixMessageRemove) error {
+	c.n.call("redaction")
 	return nil
 }
 
 func (c *Client) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.MatrixReadReceipt) error {
+	c.n.call("readReceipt")
 	return nil
 }
 
 func (c *Client) HandleMatrixTyping(ctx context.Context, msg *bridgev2.MatrixTyping) error {
+	c.n.call("typing")
 	return nil
 }
 
 func (c *Client) FetchMessages(ctx context.Context, params bridgev2.FetchMessagesParams) (*bridgev2.FetchMessagesResponse, error) {
+	c.n.call("fetchMessages")
 	c.n.lock.Lock()
 	history := slices.Clone(c.n.history[params.Portal.ID])
 	c.n.lock.Unlock()

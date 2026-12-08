@@ -21,15 +21,23 @@ const (
 	GrantAud = "trioditis:messages:bridge"
 	// GrantTTL is the longest a grant lives (exp - iat).
 	GrantTTL = 60
+	// AmbientTTL is the longest an ambient grant lives (op `ambient`, typing and read state only;
+	// phase 3 slice 3b): an absolute cutoff, never renewed by use.
+	AmbientTTL = 120
+	// OpAmbient is the ambient grant's op.
+	OpAmbient = "ambient"
 	// Skew is the clock tolerance: an iat at most this far ahead, an exp at most this far behind.
 	Skew = 5
 )
 
 // Grant is a verified grant's claims this service uses.
 type Grant struct {
+	Iss string
 	Sub string
 	Jti string
+	Iat int64
 	Exp int64
+	Rep int64
 }
 
 // ErrGrant is a grant refused, for any reason: the reason is never told the caller.
@@ -76,8 +84,8 @@ func text(raw json.RawMessage) (string, bool) {
 // VerifyGrant checks a bridge grant for op on ctx, by every rule of §1's step-token list with
 // the bridge audience: Core's bridge key by `kid` and the ES256 signature over it; the bridge
 // `typ`; one audience, the bridge's, as a single string; this deployment's issuer; numeric
-// `iat` and `exp`, `exp - iat` at most 60 s, an `iat` at most 5 s ahead and an `exp` at most
-// 5 s behind; a subject; a typed `sid` and a whole, nonnegative `gen`; `op` and `ctx` equal to
+// `iat` and `exp`, `exp - iat` at most 60 s (120 s for the ambient grant, its own op), an `iat`
+// at most 5 s ahead and an `exp` at most 5 s behind; a subject; a typed `sid` and a whole, nonnegative `gen`; `op` and `ctx` equal to
 // the request's; `rep` the current one; and a typed `jti`, which the caller redeems in its write.
 // `sid` and `gen` aren't compared with anything here (3a holds no lease to compare them with;
 // Core checked both when it issued the grant), but a grant without them isn't one of Core's.
@@ -141,8 +149,12 @@ func VerifyGrant(s *State, token, op, ctx string, now time.Time) (*Grant, error)
 		return nil, ErrGrant
 	}
 	unix := now.Unix()
-	if !iatOK || !expOK || exp <= iat || exp-iat > GrantTTL || iat > unix+Skew || exp+Skew < unix {
+	ttl := int64(GrantTTL)
+	if op == OpAmbient {
+		ttl = AmbientTTL
+	}
+	if !iatOK || !expOK || exp <= iat || exp-iat > ttl || iat > unix+Skew || exp+Skew < unix {
 		return nil, ErrGrant
 	}
-	return &Grant{Sub: sub, Jti: jti, Exp: exp}, nil
+	return &Grant{Iss: iss, Sub: sub, Jti: jti, Iat: iat, Exp: exp, Rep: rep}, nil
 }

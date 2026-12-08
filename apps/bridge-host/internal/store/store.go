@@ -157,6 +157,19 @@ var upgrades = dbutil.BuildUpgradeTable().
 			`CREATE TABLE trioditis_avatar_sent (owner_user_id TEXT NOT NULL, mxid TEXT NOT NULL, avatar_uri TEXT NOT NULL, PRIMARY KEY (owner_user_id, mxid, avatar_uri))`,
 		})
 	}).
+	WithRaw(11, 12, 0, "Signed commands and chat incarnations", dbutil.TxnModeOn, func(ctx context.Context, db *dbutil.Database) error {
+		// Core mode (ADR 0016 of the v2 repository, phase 3 slice 3b): each command ID is reserved
+		// with its command's digest, so a reuse with other contents is told apart from a repeat;
+		// each Core grant a command was admitted with is redeemed once, in the transaction that
+		// stores the command; and each chat has incarnations, the current one retired when the
+		// chat is deleted. All three are kept for good (a command ID or grant forgotten could be
+		// used again), and none holds content.
+		return execAll(ctx, db, []string{
+			`ALTER TABLE trioditis_command ADD COLUMN digest TEXT NOT NULL DEFAULT ''`,
+			`CREATE TABLE trioditis_grant (jti TEXT PRIMARY KEY, command_id TEXT NOT NULL, exp BIGINT NOT NULL)`,
+			`CREATE TABLE trioditis_incarnation (portal_id TEXT NOT NULL, incarnation BIGINT NOT NULL, retired BOOLEAN NOT NULL, PRIMARY KEY (portal_id, incarnation))`,
+		})
+	}).
 	Finish()
 
 // InflightMessage names a message by its login and network message ID, as bridgev2 keeps it.
@@ -594,6 +607,141 @@ func (s *Store) EnqueueCommand(ctx context.Context, cmd *protocol.Command) (bool
 		return err
 	})
 	return inserted, err
+}
+
+// Admission outcomes of a signed command (AdmitSigned).
+type Admitted int
+
+const (
+	// AdmitStored: stored now, for the worker to run.
+	AdmitStored Admitted = iota
+	// AdmitRepeat: the same command ID with the same digest was stored before; nothing changes.
+	AdmitRepeat
+	// AdmitConflict: the command ID was stored before with another digest.
+	AdmitConflict
+	// AdmitReplay: the grant was redeemed before, by another command.
+	AdmitReplay
+)
+
+// CommandDigest is the digest a command ID was stored with: "" for a command stored before
+// commands were signed, ErrNotFound for one never stored.
+func (s *Store) CommandDigest(ctx context.Context, commandID string) (string, error) {
+	var digest string
+	err := s.DB.QueryRow(ctx, `SELECT digest FROM trioditis_command WHERE command_id=$1`, commandID).Scan(&digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return digest, err
+}
+
+// AdmitSigned stores a verified signed command, payload included, in one transaction that
+// reserves its command ID with its digest and, unless its grant is ambient (one grant covers
+// many typing and read commands, each with an ID of its own), redeems the grant's jti. A command
+// ID seen before is a repeat when the digest is the same (nothing is stored again) and a conflict
+// otherwise; a jti redeemed before is a replay. Nothing is written for any of those.
+func (s *Store) AdmitSigned(ctx context.Context, cmd *protocol.Command, digest, jti string, exp int64, ambient bool) (Admitted, error) {
+	payload, err := json.Marshal(cmd)
+	if err != nil {
+		return 0, err
+	}
+	outcome := AdmitStored
+	err = s.Txn(ctx, func(ctx context.Context) error {
+		existing, err := s.CommandDigest(ctx, cmd.CommandID)
+		if err == nil {
+			outcome = AdmitConflict
+			if existing == digest {
+				outcome = AdmitRepeat
+			}
+			return nil
+		} else if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if !ambient {
+			res, err := s.DB.Exec(ctx, `INSERT INTO trioditis_grant (jti, command_id, exp) VALUES ($1, $2, $3) ON CONFLICT (jti) DO NOTHING`,
+				jti, cmd.CommandID, exp)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return err
+			} else if n == 0 {
+				outcome = AdmitReplay
+				return nil
+			}
+		}
+		order, err := s.lockCounters(ctx, "next_command")
+		if err != nil {
+			return err
+		}
+		if _, err = s.DB.Exec(ctx,
+			`INSERT INTO trioditis_command (command_id, received_at, queue_order, state, payload, digest) VALUES ($1, $2, $3, $4, $5, $6)`,
+			cmd.CommandID, time.Now().UnixMilli(), order, CommandQueued, string(payload), digest,
+		); err != nil {
+			return err
+		}
+		_, err = s.DB.Exec(ctx, `UPDATE trioditis_journal_state SET next_command=$1 WHERE id=1`, order+1)
+		return err
+	})
+	return outcome, err
+}
+
+// Incarnation is a chat's current incarnation and whether it is retired (the chat deleted); 0
+// for a chat that has none yet.
+func (s *Store) Incarnation(ctx context.Context, portalID string) (int64, bool, error) {
+	var n int64
+	var retired bool
+	err := s.DB.QueryRow(ctx,
+		`SELECT incarnation, retired FROM trioditis_incarnation WHERE portal_id=$1 ORDER BY incarnation DESC LIMIT 1`, portalID,
+	).Scan(&n, &retired)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	return n, retired, err
+}
+
+// LiveIncarnation is a chat's current incarnation, made when it has none or its last one was
+// retired (the chat made again after a deletion): one past every incarnation it ever had.
+func (s *Store) LiveIncarnation(ctx context.Context, portalID string) (int64, error) {
+	var current int64
+	err := s.Txn(ctx, func(ctx context.Context) error {
+		n, retired, err := s.Incarnation(ctx, portalID)
+		if err != nil {
+			return err
+		}
+		if n != 0 && !retired {
+			current = n
+			return nil
+		}
+		current = n + 1
+		_, err = s.DB.Exec(ctx, `INSERT INTO trioditis_incarnation (portal_id, incarnation, retired) VALUES ($1, $2, false)`, portalID, current)
+		return err
+	})
+	return current, err
+}
+
+// RetireIncarnation retires a chat's current incarnation (it was deleted), returning it; a chat
+// with none gets one, retired at once, so its next is never the first.
+func (s *Store) RetireIncarnation(ctx context.Context, portalID string) (int64, error) {
+	var current int64
+	err := s.Txn(ctx, func(ctx context.Context) error {
+		n, retired, err := s.Incarnation(ctx, portalID)
+		if err != nil {
+			return err
+		}
+		if n != 0 && retired {
+			current = n
+			return nil
+		}
+		if n == 0 {
+			current = 1
+			_, err = s.DB.Exec(ctx, `INSERT INTO trioditis_incarnation (portal_id, incarnation, retired) VALUES ($1, 1, true)`, portalID)
+			return err
+		}
+		current = n
+		_, err = s.DB.Exec(ctx, `UPDATE trioditis_incarnation SET retired=true WHERE portal_id=$1 AND incarnation=$2`, portalID, n)
+		return err
+	})
+	return current, err
 }
 
 func (s *Store) commandsIn(ctx context.Context, state string) ([]*QueuedCommand, error) {

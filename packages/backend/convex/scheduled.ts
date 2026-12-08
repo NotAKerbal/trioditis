@@ -5,6 +5,7 @@ import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } fr
 import { ownChat, requireMember } from './lib/access'
 import { alreadyUsed, checkSend, clientMessageIdUsed, queueSend, refuseRetryId } from './lib/send'
 import { deliveryState, envelope } from './validators'
+import { identityMode, refuseInCoreMode } from './lib/coreIdentity'
 
 // Scheduled sends: a message to go out at `sendAt`, in its chat (and so on its network). When
 // the time comes it becomes an ordinary send, and its 24-hour deadline starts then. Until then
@@ -126,6 +127,9 @@ export const create = mutation({
   },
   returns: v.union(v.id('scheduledSends'), alreadyUsed),
   handler: async (ctx, { chatId, sendAt, ...input }) => {
+    // Core mode: scheduled sends are refused until they have their own design (ADR 0016 §7): a
+    // command is the device's, signed and granted when it goes, never the server's later.
+    refuseInCoreMode()
     const member = await requireMember(ctx)
     const chat = await ownChat(ctx, member.userId, chatId)
     refuseRetryId(input.clientMessageId)
@@ -170,7 +174,9 @@ export async function sendScheduled(ctx: MutationCtx, row: Doc<'scheduledSends'>
   const chat = await ctx.db.get(row.chatId)
   // The chat is gone, so there's nowhere to send it: it fails, and stays listed as failed so
   // the person knows. The sealed copies go with it.
-  if (!payload || !chat || chat.deleted) {
+  // Core mode builds no command (lib/outbox.ts): one scheduled before it (an older install's)
+  // fails, listed as failed, rather than go out on the server's say.
+  if (!payload || !chat || chat.deleted || identityMode() === 'core') {
     await ctx.db.patch(row._id, { state: 'failed' })
     return
   }

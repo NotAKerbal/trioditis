@@ -12,6 +12,7 @@ import type * as account from "../account.js";
 import type * as auth from "../auth.js";
 import type * as chats from "../chats.js";
 import type * as cleanup from "../cleanup.js";
+import type * as commands from "../commands.js";
 import type * as contacts from "../contacts.js";
 import type * as coreIdentity from "../coreIdentity.js";
 import type * as crons from "../crons.js";
@@ -73,6 +74,7 @@ declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   chats: typeof chats;
   cleanup: typeof cleanup;
+  commands: typeof commands;
   contacts: typeof contacts;
   coreIdentity: typeof coreIdentity;
   crons: typeof crons;

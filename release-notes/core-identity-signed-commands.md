@@ -1,0 +1,1 @@
+Internal: With a Trioditis household's sign-in (Core identity), every message, reaction, read mark, connect and disconnect is a command your device signs and Trioditis grants: the bridges refuse anything else, so the Messages server can only pass your commands along, never make or change one. Scheduled sends aren't available in this mode yet.

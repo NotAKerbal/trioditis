@@ -21,7 +21,7 @@ import {
 } from '@trioditis/crypto'
 import { api } from '../convex/_generated/api'
 import { enrollFields, resetFields, rotateFields } from '../convex/lib/proofFields'
-import { GATEWAY_SECRET, installNetworks, sealed, setup, type T } from './setup'
+import { GATEWAY_SECRET, installNetworks, setup, type T } from './setup'
 import { coreMode, ISSUER, type Keys, localMode, makeKeys, person, signInCore } from './coreTokens'
 import {
   deviceArgs,
@@ -288,14 +288,25 @@ describe('history after rotation', () => {
     const sam = await signInCore(t, keys)
     const made = await setUp(keys, sam, await newDevice('A'))
     const chatId = await chatOf(t, sam.userId)
-    // A send at version 1: its stored copy is sealed to the identity of then.
+    // A message at version 1: its stored copy is sealed to the identity of then. (Written as a
+    // bridge host's would be: core mode queues no send of the backend's own, phase 3 slice 3b.)
     const clientMessageId = 'client-message-history-0001'
     const context = { kind: 'message' as const, ownerUserId: sam.userId, objectId: clientMessageId }
-    await sam.as.mutation(api.messages.send, {
-      chatId,
-      clientMessageId,
-      forBridge: sealed('b'),
-      copy: sealJson({ text: 'before the rotations' }, [made.identity], context),
+    await t.run(async (ctx) => {
+      await ctx.db.insert('messages', {
+        userId: sam.userId,
+        chatId,
+        network: 'whatsapp',
+        eventId: `pending:${clientMessageId}`,
+        networkTs: 1,
+        sortKey: '0000000000001',
+        sender: { self: true },
+        sealed: sealJson({ text: 'before the rotations' }, [made.identity], context),
+        sealedObjectId: clientMessageId,
+        historical: false,
+        clientMessageId,
+        delivery: 'queued',
+      })
     })
     // Two rotations: 1 → 2 → 3. The device keeps only the newest identity.
     const second = await rotate(sam, made.identity, 1)

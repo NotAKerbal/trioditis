@@ -63,6 +63,9 @@ type Config struct {
 	// key, read fresh, never cached), and every command is checked against the person's
 	// binding when admitted and just before it runs.
 	TrustURL string
+	// TrustFiles is core mode's trust files folder (trust.json, as the v2 install's prepare
+	// writes it): the verifier reads Core's bridge JWKS, the issuer and the epochs there (3b).
+	TrustFiles string
 	// HoldCommands, if set, holds stored commands while it says so (the fixture's test seam).
 	HoldCommands func() bool
 	// AdjustBridgeConfig lets callers change bridgev2's settings: tests, and a network's own
@@ -169,6 +172,9 @@ func New(cfg Config) (*Host, error) {
 	}
 	var trust *trustclient.Client
 	if cfg.TrustURL != "" {
+		if cfg.TrustFiles == "" {
+			return nil, errors.New("host: core mode needs the trust files' folder")
+		}
 		if trust, err = trustclient.New(cfg.TrustURL); err != nil {
 			return nil, err
 		}
@@ -200,6 +206,7 @@ func New(cfg Config) (*Host, error) {
 	})
 	if trust != nil {
 		h.Connector.Trust = trust
+		h.Connector.TrustFiles = cfg.TrustFiles
 	}
 	bridgeCfg := BridgeConfig()
 	if cfg.AdjustBridgeConfig != nil {

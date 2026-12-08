@@ -119,7 +119,11 @@ const SCHEMAS: Record<CommandKind, Field[]> = {
   redact: [...IN_CHAT, TARGET],
   read: [...IN_CHAT, { name: 'upTo', type: 'id' }, { name: 'grant', type: 'token' }],
   typing: [...IN_CHAT, { name: 'typing', type: 'bool' }, { name: 'grant', type: 'token' }],
-  backfill: [...IN_CHAT, { name: 'limit', type: 'int', min: 1, max: 500 }, { name: 'before', type: 'id', optional: true }],
+  backfill: [
+    ...IN_CHAT,
+    { name: 'limit', type: 'int', min: 1, max: 500 },
+    { name: 'before', type: 'id', optional: true },
+  ],
   contacts: [{ name: 'account', type: 'id' }],
   chatStart: [
     { name: 'account', type: 'id' },

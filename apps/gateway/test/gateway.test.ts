@@ -411,6 +411,24 @@ describe('dispatcher', () => {
     })
   })
 
+  it('relays a core-mode signed command as it is (ADR 0016 of the v2 repository, phase 3 slice 3b)', async () => {
+    const signed = JSON.stringify({ v: 1, command: 'AAAA', sig: 's', grant: 'a.b.c' })
+    const backend = backendWith([
+      { ...command('c2'), payload: { type: 'signed' }, signed, notAfter: 60_000 } as ClaimedCommand,
+    ])
+    const fetch = vi.fn(async () => new Response(null, { status: 202 }))
+    await dispatcher(backend, fetch).drain()
+    const [, init] = fetch.mock.calls[0] as unknown as [string, RequestInit]
+    expect(JSON.parse(init.body as string)).toEqual({
+      commandId: 'c2',
+      userId: 'u',
+      loginId: 'l',
+      type: 'signed',
+      signed,
+      notAfter: 60_000,
+    })
+  })
+
   it('holds a command for a host it has no address for', async () => {
     const backend = backendWith([command('c1', 'unknown-host')])
     const fetch = vi.fn()

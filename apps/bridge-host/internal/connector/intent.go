@@ -785,9 +785,15 @@ func (in *Intent) DeleteRoom(ctx context.Context, roomID id.RoomID, puppetsOnly 
 	if err != nil {
 		return err
 	}
+	// The chat's incarnation ends with it: a command signed for it is refused from now on, even
+	// once the network makes the chat again under the same identifier (gap 17).
+	incarnation, err := in.c.Store.RetireIncarnation(ctx, o.portalID)
+	if err != nil {
+		return err
+	}
 	return in.c.emit(ctx, &protocol.Event{
 		Type: protocol.EventChat, UserID: o.userID, LoginID: o.loginID, PortalID: o.portalID,
-		Kind: "group", Sealed: sealed, Deleted: true,
+		Kind: "group", Sealed: sealed, Deleted: true, Incarnation: incarnation,
 	})
 }
 
@@ -929,6 +935,11 @@ func (c *Connector) emitChat(ctx context.Context, roomID id.RoomID, override cha
 	}
 	evt := &protocol.Event{
 		Type: protocol.EventChat, UserID: o.userID, LoginID: o.loginID, PortalID: o.portalID, Kind: kind, Sealed: sealed,
+	}
+	// The chat's current incarnation, a new one if it was deleted before (gap 17): what a command
+	// naming the chat must name.
+	if evt.Incarnation, err = c.Store.LiveIncarnation(ctx, o.portalID); err != nil {
+		return err
 	}
 	if parentRoom != "" {
 		if evt.ParentPortalID, err = c.portalOpaqueForRoom(ctx, parentRoom); err != nil {

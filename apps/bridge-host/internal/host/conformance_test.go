@@ -186,6 +186,9 @@ type harness struct {
 	net       *testconnector.Network
 	host      *Host
 	bridgeKey seal.KeyPair
+	// seen is the journaled messages a core-mode test has already named (verify_test.go).
+	lock sync.Mutex
+	seen map[string]bool
 }
 
 var testBridgeKey = seal.SeedKeyPair([]byte("trioditis conformance bridge key"))
