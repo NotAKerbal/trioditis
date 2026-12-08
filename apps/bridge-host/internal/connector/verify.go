@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"net/http"
@@ -102,8 +103,19 @@ func (c *Connector) binding(ctx context.Context, userID string) (*trustproto.Hos
 	}
 }
 
+// RelayRef is how the host's log names a relayed command: the first 16 characters of the
+// base64url SHA-256 of the relay's command ID, never the ID itself, so nothing a relay chose
+// reaches the log as it was sent.
+func RelayRef(relayedCommandID string) string {
+	sum := sha256.Sum256([]byte(relayedCommandID))
+	return command.Encode64(sum[:])[:16]
+}
+
 // submitSigned is Submit in core mode.
 func (c *Connector) submitSigned(ctx context.Context, relayed *protocol.Command) error {
+	// The log names the relayed command by RelayRef only (the server's own context names it by the
+	// ID the relay sent).
+	ctx = c.Log.With().Str("relay_ref", RelayRef(relayed.CommandID)).Logger().WithContext(ctx)
 	if relayed.Type != protocol.CommandSigned || relayed.Signed == "" {
 		return refusal(ctx, http.StatusForbidden, protocol.ErrInvalidCommand, "unsigned")
 	}
