@@ -241,7 +241,8 @@ func (c *Connector) reportUnrun(ctx context.Context, cmd *protocol.Command, code
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
-		out := &store.Outgoing{UserID: cmd.UserID, LoginID: cmd.LoginID, ClientMessageID: cmd.ClientMessageID, Status: protocol.StatusFailed, Error: code}
+		out := &store.Outgoing{UserID: cmd.UserID, LoginID: cmd.LoginID, ClientMessageID: cmd.ClientMessageID, Status: protocol.StatusFailed, Error: code,
+			CommandID: cmd.CommandID}
 		if err := c.recordSend(ctx, o, out, true); err != nil && !errors.Is(err, errAlreadyRecorded) {
 			return err
 		}
@@ -329,7 +330,9 @@ func (c *Connector) SettleRestored(ctx context.Context) error {
 				o := &owner{userID: cmd.UserID, loginID: cmd.LoginID}
 				switch {
 				case errors.Is(err, store.ErrNotFound):
-					out := &store.Outgoing{UserID: cmd.UserID, LoginID: cmd.LoginID, ClientMessageID: cmd.ClientMessageID, Status: protocol.StatusUnknown}
+					// It may have gone out from the original: possibly crossed, and its command's.
+					out := &store.Outgoing{UserID: cmd.UserID, LoginID: cmd.LoginID, ClientMessageID: cmd.ClientMessageID, Status: protocol.StatusUnknown,
+						CommandID: cmd.CommandID, Crossed: true}
 					if err := c.recordSend(ctx, o, out, true); err != nil && !errors.Is(err, errAlreadyRecorded) {
 						return err
 					}

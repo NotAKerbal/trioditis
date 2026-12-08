@@ -266,3 +266,60 @@ func TestSendsFromBeforeAttemptsArePossiblyCrossed(t *testing.T) {
 		}
 	}
 }
+
+// A database the 3c code already used at schema 13 holds rows with no command of two kinds: true
+// pre-3c rows, and rows the 3c code wrote without one (the worker's report of a send it never
+// recorded). The upgrade to 15 tells them apart by the only sound mark, a never-ran row's shape
+// (failed, no event ID, not crossed): those stay free to send again; every other row with no
+// command is legacy (3c review repair).
+func TestAMixedSchema13UpgradeKeepsNeverRanRowsRetryable(t *testing.T) {
+	ctx := context.Background()
+	uri := "file:" + filepath.Join(t.TempDir(), "test.db") + "?_txlock=immediate"
+	db, err := dbutil.NewFromConfig("test", dbutil.Config{PoolConfig: dbutil.PoolConfig{Type: "sqlite3-fk-wal", URI: uri, MaxOpenConns: 1}}, dbutil.NoopLogger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	v13 := db.Child("trioditis_version", upgrades[:13], dbutil.NoopLogger)
+	if err = v13.Upgrade(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows := []struct{ id, status, eventID, command string }{
+		{"pre-submitted", "submitted", "$e1", ""},
+		{"pre-unknown", "unknown", "$e2", ""},
+		{"pre-sent", "sent", "$e3", ""},
+		{"pre-failed-handed", "failed", "$e4", ""},   // failed after its hand-off: may have run
+		{"never-ran", "failed", "", ""},              // the worker's report, before 3c or since
+		{"attempt-failed", "failed", "$e5", "cmd-a"}, // a 3c attempt, failed, never crossed
+	}
+	for _, r := range rows {
+		if _, err = v13.Exec(ctx, `INSERT INTO trioditis_outgoing (user_id, login_id, client_message_id, event_id, status, error, updated_at, command_id, crossed)
+			VALUES ('u', 'l', $1, $2, $3, '', 1, $4, FALSE)`, r.id, r.eventID, r.status, r.command); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := New(db, dbutil.NoopLogger)
+	if err = s.Upgrade(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]struct {
+		legacy, crossed, retakable bool
+	}{
+		"pre-submitted":     {true, true, false},
+		"pre-unknown":       {true, true, false},
+		"pre-sent":          {true, true, false},
+		"pre-failed-handed": {true, false, false},
+		"never-ran":         {false, false, true},
+		"attempt-failed":    {false, false, true},
+	}
+	for id, w := range want {
+		out, err := s.GetOutgoing(ctx, "u", id)
+		if err != nil || out.Legacy != w.legacy || out.Crossed != w.crossed {
+			t.Fatalf("%s: %+v %v", id, out, err)
+		}
+		err = s.RetakeOutgoing(ctx, "u", id, "cmd-b", "l", "$b")
+		if (err == nil) != w.retakable {
+			t.Fatalf("%s: retake %v, want retakable %v", id, err, w.retakable)
+		}
+	}
+}

@@ -691,9 +691,8 @@ func TestAHostWithAHookMissingRefusesToStart(t *testing.T) {
 
 // A send recorded before attempts existed (no command), still submitted when a gated host
 // starts, may have reached the provider: it becomes unknown, never failed as never crossed, and a
-// new command with its sendId is refused (3c review repair). The row here is as the upgrade
-// would leave a legacy row if it had not marked it possibly crossed: the start's own rule holds
-// it.
+// new command with its sendId is refused (3c review repair). The row here is legacy (the upgrade
+// to schema 15's mark) but not marked crossed: the start's own rule holds it.
 func TestALegacySubmittedSendIsUnknownAtStart(t *testing.T) {
 	shortWire(t)
 	trust := newFakeTrust(t)
@@ -710,8 +709,8 @@ func TestALegacySubmittedSendIsUnknownAtStart(t *testing.T) {
 	g.chat = h.chatWith(aliceLogin, g.account, "bob", "m-bob-1")
 	legacy := nextSendID()
 	if _, err := h.host.Store.DB.Exec(context.Background(),
-		`INSERT INTO trioditis_outgoing (user_id, login_id, client_message_id, event_id, status, error, updated_at, command_id, crossed)
-		 VALUES ('alice', $1, $2, '$legacy', 'submitted', '', 1, '', FALSE)`, string(aliceLogin), legacy); err != nil {
+		`INSERT INTO trioditis_outgoing (user_id, login_id, client_message_id, event_id, status, error, updated_at, command_id, crossed, legacy)
+		 VALUES ('alice', $1, $2, '$legacy', 'submitted', '', 1, '', FALSE, TRUE)`, string(aliceLogin), legacy); err != nil {
 		t.Fatal(err)
 	}
 	h.host.Stop()
@@ -913,5 +912,33 @@ func TestAnAttemptReportedFailedNeverRunsAfterARestart(t *testing.T) {
 	time.Sleep(1500 * time.Millisecond)
 	if n := g.count("send") - sends; n != 1 {
 		t.Fatalf("C sent %d times", n)
+	}
+}
+
+// A first attempt refused at its last check, before any row existed, failed and never crossed:
+// its row names its command, so a new command with the same sendId takes it and sends once
+// (3c review repair: such a row used to be written with no command and read as legacy).
+func TestAFirstAttemptRefusedAtItsLastCheckCanBeSentAgain(t *testing.T) {
+	g := startGated(t)
+	sendID := nextSendID()
+	g.hold.Store(true)
+	g.mustCommand(g.send(sendID, false))
+	g.trust.down.Store(true)
+	g.hold.Store(false)
+	g.gw.waitFor(t, "refused at its last check", func(e *protocol.Event) bool {
+		return e.Type == protocol.EventSendStatus && e.ClientMessageID == sendID && e.Error == protocol.ErrTrustUnavailable
+	})
+	g.trust.down.Store(false)
+	out, err := g.host.Store.GetOutgoing(context.Background(), "alice", sendID)
+	if err != nil || out.CommandID == "" || out.Legacy || out.Crossed || out.Status != protocol.StatusFailed {
+		t.Fatalf("the refused attempt's row: %+v %v", out, err)
+	}
+	g.waitConnected()
+	sends := g.count("send")
+	g.mustCommand(g.send(sendID, false))
+	g.gw.waitFor(t, "sent under the same sendId", statusFor(sendID, protocol.StatusSent))
+	time.Sleep(1500 * time.Millisecond)
+	if n := g.count("send") - sends; n != 1 {
+		t.Fatalf("sent %d times", n)
 	}
 }
