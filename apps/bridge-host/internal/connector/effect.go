@@ -201,6 +201,9 @@ func (c *Connector) sendIDFree(ctx context.Context, cmd *protocol.Command) error
 		return nil
 	case err != nil:
 		return err
+	case existing.LegacyAttempt():
+		// Recorded before attempts existed: it may have reached the network (review repair).
+		return conflict(protocol.ErrInvalidCommand, "the send predates send attempts; a new attempt needs a new sendId")
 	case existing.CommandID == cmd.CommandID:
 		return nil
 	case existing.Crossed || existing.Status == protocol.StatusSent || existing.Status == protocol.StatusUnknown:

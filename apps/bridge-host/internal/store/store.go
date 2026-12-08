@@ -180,6 +180,16 @@ var upgrades = dbutil.BuildUpgradeTable().
 			`ALTER TABLE trioditis_outgoing ADD COLUMN crossed BOOLEAN NOT NULL DEFAULT FALSE`,
 		})
 	}).
+	WithRaw(13, 14, 0, "Sends from before attempts are possibly crossed", dbutil.TxnModeOn, func(ctx context.Context, db *dbutil.Database) error {
+		// A send recorded before attempts existed (no command_id) was marked submitted before
+		// its hand-off to bridgev2, so one still submitted, unknown or sent may have reached the
+		// provider: it is possibly crossed, never settled as never crossed, and its sendId is
+		// never taken again (3c review repair). A failed one keeps its meaning; it isn't taken
+		// again either (LegacyAttempt).
+		return execAll(ctx, db, []string{
+			`UPDATE trioditis_outgoing SET crossed=TRUE WHERE command_id='' AND status IN ('submitted', 'unknown', 'sent')`,
+		})
+	}).
 	Finish()
 
 // InflightMessage names a message by its login and network message ID, as bridgev2 keeps it.
@@ -800,6 +810,10 @@ func (s *Store) SetCommandState(ctx context.Context, commandID, state string) er
 }
 
 // Outgoing is the state of a send from Trioditis.
+// LegacyAttempt says a send was recorded before attempts existed (no command): whatever its
+// crossing record says, it is never settled as never crossed and its sendId is never taken again.
+func (o *Outgoing) LegacyAttempt() bool { return o.CommandID == "" }
+
 type Outgoing struct {
 	UserID          string
 	LoginID         string
@@ -871,7 +885,7 @@ var ErrAttempt = errors.New("store: the send attempt isn't this command's to tak
 func (s *Store) RetakeOutgoing(ctx context.Context, userID, clientMessageID, commandID, loginID, eventID string) error {
 	res, err := s.DB.Exec(ctx,
 		`UPDATE trioditis_outgoing SET status=$3, error='', command_id=$4, login_id=$5, event_id=$6, updated_at=$7
-		 WHERE user_id=$1 AND client_message_id=$2 AND status=$8 AND crossed=FALSE AND command_id<>$4`,
+		 WHERE user_id=$1 AND client_message_id=$2 AND status=$8 AND crossed=FALSE AND command_id<>$4 AND command_id<>''`,
 		userID, clientMessageID, protocol.StatusSubmitted, commandID, loginID, eventID, time.Now().UnixMilli(), protocol.StatusFailed)
 	if err != nil {
 		return err
@@ -919,7 +933,7 @@ func (s *Store) CrossedBy(ctx context.Context, userID, clientMessageID, commandI
 func (s *Store) SettleUncrossed(ctx context.Context, userID, clientMessageID, commandID, status, errMsg string) (bool, error) {
 	res, err := s.DB.Exec(ctx,
 		`UPDATE trioditis_outgoing SET status=$3, error=$4, updated_at=$5
-		 WHERE user_id=$1 AND client_message_id=$2 AND command_id=$7 AND status=$6 AND crossed=FALSE`,
+		 WHERE user_id=$1 AND client_message_id=$2 AND command_id=$7 AND command_id<>'' AND status=$6 AND crossed=FALSE`,
 		userID, clientMessageID, status, errMsg, time.Now().UnixMilli(), protocol.StatusSubmitted, commandID)
 	if err != nil {
 		return false, err

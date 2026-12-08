@@ -687,3 +687,46 @@ func TestAHostWithAHookMissingRefusesToStart(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 }
+
+// A send recorded before attempts existed (no command), still submitted when a gated host
+// starts, may have reached the provider: it becomes unknown, never failed as never crossed, and a
+// new command with its sendId is refused (3c review repair). The row here is as the upgrade
+// would leave a legacy row if it had not marked it possibly crossed: the start's own rule holds
+// it.
+func TestALegacySubmittedSendIsUnknownAtStart(t *testing.T) {
+	shortWire(t)
+	trust := newFakeTrust(t)
+	gw := newFakeGateway(t, "alice")
+	prov, sockets, web := newProviderServer(t)
+	var hold atomic.Bool
+	var offset atomic.Int64
+	dir := t.TempDir()
+	h := gatedHost(t, dir, gw, trust, &hold, sockets, web, &offset)
+	g := &gatedHarness{harness: h, trust: trust, prov: prov, offset: &offset, hold: &hold}
+	g.alice = trust.bind(t, "alice")
+	g.account = h.coreLogin(trust, g.alice, string(aliceLogin))
+	g.waitConnected()
+	g.chat = h.chatWith(aliceLogin, g.account, "bob", "m-bob-1")
+	legacy := nextSendID()
+	if _, err := h.host.Store.DB.Exec(context.Background(),
+		`INSERT INTO trioditis_outgoing (user_id, login_id, client_message_id, event_id, status, error, updated_at, command_id, crossed)
+		 VALUES ('alice', $1, $2, '$legacy', 'submitted', '', 1, '', FALSE)`, string(aliceLogin), legacy); err != nil {
+		t.Fatal(err)
+	}
+	h.host.Stop()
+	h2 := gatedHost(t, dir, gw, trust, &hold, sockets, web, &offset)
+	defer h2.host.Stop()
+	g.harness = h2
+	st := gw.waitFor(t, "the legacy send unknown", func(e *protocol.Event) bool {
+		return e.Type == protocol.EventSendStatus && e.ClientMessageID == legacy && e.Status != protocol.StatusSubmitted
+	})
+	if st.Status != protocol.StatusUnknown {
+		t.Fatalf("the legacy send settled %s/%s", st.Status, st.Error)
+	}
+	g.waitConnected()
+	sends := g.count("send")
+	g.refused(t, "a legacy sendId", g.send(legacy, false), http.StatusConflict)
+	if g.count("send") != sends {
+		t.Fatal("a legacy sendId sent again")
+	}
+}

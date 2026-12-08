@@ -223,3 +223,46 @@ func TestSendStatusWritesAreAttemptSpecific(t *testing.T) {
 		t.Fatalf("%+v", out)
 	}
 }
+
+// Sends recorded before attempts existed (schema 12) keep their meaning through the upgrade, and
+// none can be taken again or settled as never crossed (3c review repair): one submitted before
+// its hand-off may have reached the provider.
+func TestSendsFromBeforeAttemptsArePossiblyCrossed(t *testing.T) {
+	ctx := context.Background()
+	uri := "file:" + filepath.Join(t.TempDir(), "test.db") + "?_txlock=immediate"
+	db, err := dbutil.NewFromConfig("test", dbutil.Config{PoolConfig: dbutil.PoolConfig{Type: "sqlite3-fk-wal", URI: uri, MaxOpenConns: 1}}, dbutil.NoopLogger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	old := db.Child("trioditis_version", upgrades[:12], dbutil.NoopLogger)
+	if err = old.Upgrade(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range [][2]string{{"submitted", "s-sub"}, {"unknown", "s-unk"}, {"sent", "s-sent"}, {"failed", "s-fail"}} {
+		if _, err = old.Exec(ctx, `INSERT INTO trioditis_outgoing (user_id, login_id, client_message_id, event_id, status, error, updated_at)
+			VALUES ('u', 'l', $1, '$e', $2, '', 1)`, row[1], row[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := New(db, dbutil.NoopLogger)
+	if err = s.Upgrade(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]struct {
+		status  string
+		crossed bool
+	}{"s-sub": {"submitted", true}, "s-unk": {"unknown", true}, "s-sent": {"sent", true}, "s-fail": {"failed", false}}
+	for id, w := range want {
+		out, err := s.GetOutgoing(ctx, "u", id)
+		if err != nil || out.Status != w.status || out.Crossed != w.crossed || !out.LegacyAttempt() {
+			t.Fatalf("%s after the upgrade: %+v %v", id, out, err)
+		}
+		if ok, _ := s.SettleUncrossed(ctx, "u", id, "", "failed", "internal"); ok {
+			t.Fatalf("%s settled as never crossed", id)
+		}
+		if err := s.RetakeOutgoing(ctx, "u", id, "B", "l", "$b"); err == nil {
+			t.Fatalf("%s taken again", id)
+		}
+	}
+}

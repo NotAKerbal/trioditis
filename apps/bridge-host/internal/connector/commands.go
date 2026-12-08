@@ -533,7 +533,7 @@ func (c *Connector) handleSend(ctx context.Context, cmd *protocol.Command, check
 	// new command; one that crossed never does.
 	retake := false
 	if existing, err := c.Store.GetOutgoing(ctx, cmd.UserID, cmd.ClientMessageID); err == nil {
-		if !c.atGate() || existing.Crossed || existing.Status != protocol.StatusFailed || existing.CommandID == cmd.CommandID {
+		if !c.atGate() || existing.LegacyAttempt() || existing.Crossed || existing.Status != protocol.StatusFailed || existing.CommandID == cmd.CommandID {
 			return c.emitSendStatus(ctx, t.owner, existing.ClientMessageID, existing.Status, existing.EventID, existing.Error)
 		}
 		retake = true
@@ -1609,7 +1609,9 @@ func (c *Connector) MarkInFlightUnknown(ctx context.Context) error {
 	}
 	for _, out := range inFlight {
 		o := &owner{userID: out.UserID, loginID: out.LoginID}
-		if c.atGate() && !out.Crossed {
+		// A send from before attempts existed may have crossed (it was submitted before its
+		// hand-off): it is unknown, never failed as never crossed (review repair).
+		if c.atGate() && !out.Crossed && !out.LegacyAttempt() {
 			// Never crossed: nothing of it reached the provider, so it failed, and the person
 			// may send it again under its sendId (3c).
 			out.Status, out.Error = protocol.StatusFailed, protocol.ErrInternal
