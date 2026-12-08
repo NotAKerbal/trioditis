@@ -98,6 +98,24 @@ describe('the canonical command (the Go verifier’s vectors)', () => {
     expect(() => commandSignatureMessage(new Uint8Array(31))).toThrow(CommandError)
   })
 
+  it('keeps the ledger commands to a row, its revision and a network, on the cleanup grant', () => {
+    for (const name of ['login cleanup', 'manual done']) {
+      const good = commandOf(vectors.commands.find((v) => v.name === name)!.fields)
+      expect(commandOp(good.kind)).toBe('cleanup')
+      const bad: Record<string, Partial<BridgeCommand>> = {
+        'an uppercase row': { row: good.row!.toUpperCase() },
+        'a short row': { row: good.row!.slice(1) },
+        'a revision of 0': { revision: 0 },
+        'no network': { network: undefined },
+        'an account': { account: 'acct_Zx9' },
+        'a payload': { payload: vectors.sealed.hash },
+      }
+      for (const [what, change] of Object.entries(bad)) {
+        expect(() => encodeCommand({ ...good, ...change } as BridgeCommand), `${name}: ${what}`).toThrow(CommandError)
+      }
+    }
+  })
+
   it('relays as one payload: the command, the signature, the grant and the sealed payload', () => {
     const v = vectors.commands[0]!
     const canonical = sodium.from_hex(v.canonicalHex)

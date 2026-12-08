@@ -30,8 +30,10 @@ export const COMMAND_KINDS = [
   'disconnect',
   'edit',
   'loginCancel',
+  'loginCleanup',
   'loginInput',
   'loginRenew',
+  'manualDone',
   'react',
   'read',
   'redact',
@@ -71,13 +73,16 @@ export interface BridgeCommand {
   flow?: string
   session?: string
   step?: string
+  /** A ledger row's ID and the revision a ledger command names (3c-2b). */
+  row?: string
+  revision?: number
 }
 
 export class CommandError extends Error {
   override name = 'CommandError'
 }
 
-type FieldType = 'int' | 'id' | 'token' | 'user' | 'iss' | 'hash' | 'hashes' | 'key' | 'bool' | 'network'
+type FieldType = 'int' | 'id' | 'token' | 'user' | 'iss' | 'hash' | 'hashes' | 'key' | 'bool' | 'network' | 'row'
 interface Field {
   name: keyof BridgeCommand
   type: FieldType
@@ -104,6 +109,8 @@ const TARGET: Field = { name: 'target', type: 'id' }
 const PAYLOAD: Field = { name: 'payload', type: 'hash' }
 const NETWORK: Field = { name: 'network', type: 'network' }
 const SESSION: Field = { name: 'session', type: 'token' }
+/** The ledger commands name a row on a network at a revision, nothing more (3c-2b). */
+const LEDGER_ROW: Field[] = [NETWORK, { name: 'row', type: 'row' }, { name: 'revision', type: 'int', min: 1 }]
 
 const SCHEMAS: Record<CommandKind, Field[]> = {
   send: [
@@ -136,6 +143,8 @@ const SCHEMAS: Record<CommandKind, Field[]> = {
   loginRenew: [NETWORK, SESSION],
   loginCancel: [NETWORK, SESSION],
   disconnect: [{ name: 'account', type: 'id' }],
+  loginCleanup: LEDGER_ROW,
+  manualDone: LEDGER_ROW,
 }
 
 const FORMS: Partial<Record<FieldType, RegExp>> = {
@@ -144,6 +153,7 @@ const FORMS: Partial<Record<FieldType, RegExp>> = {
   iss: /^https?:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?$/,
   hash: /^[A-Za-z0-9_-]{43}$/,
   network: /^[a-z][a-z0-9-]{0,31}$/,
+  row: /^[0-9a-f]{32}$/,
   // A bridge-assigned ID: printable ASCII with no space or comma.
   id: /^[\x21-\x2b\x2d-\x7e]{1,256}$/,
 }
@@ -153,9 +163,18 @@ export function isAmbient(kind: CommandKind): boolean {
   return kind === 'read' || kind === 'typing'
 }
 
+/**
+ * The ledger commands (3c-2b): a cleanup of a ledger row, and the person's word that they removed
+ * what it warned about. Both ride the `cleanup` grant (gap 11).
+ */
+export function isLedgerCommand(kind: CommandKind): boolean {
+  return kind === 'loginCleanup' || kind === 'manualDone'
+}
+
 /** The grant `op` a command of this kind needs. */
 export function commandOp(kind: CommandKind): string {
-  return isAmbient(kind) ? 'ambient' : kind
+  if (isAmbient(kind)) return 'ambient'
+  return isLedgerCommand(kind) ? 'cleanup' : kind
 }
 
 function valueOf(f: Field, value: unknown): string {

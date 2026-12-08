@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -62,7 +63,7 @@ func examples() map[string]Command {
 	in := func(kind string, f func(*Command)) Command {
 		c := base()
 		c.Kind = kind
-		if kind != KindConnect && kind != KindLoginInput && kind != KindLoginRenew && kind != KindLoginCancel {
+		if kind != KindConnect && kind != KindLoginInput && kind != KindLoginRenew && kind != KindLoginCancel && !Ledger(kind) {
 			c.Account = "acct_Zx9"
 		}
 		f(c2(&c))
@@ -109,6 +110,12 @@ func examples() map[string]Command {
 		"login renewal": in(KindLoginRenew, func(c *Command) { c.Network, c.Session = "whatsapp", "cmd_connect0123456" }),
 		"login cancel":  in(KindLoginCancel, func(c *Command) { c.Network, c.Session = "whatsapp", "cmd_connect0123456" }),
 		"disconnect":    in(KindDisconnect, func(c *Command) {}),
+		"login cleanup": in(KindLoginCleanup, func(c *Command) {
+			c.Network, c.Row, c.Revision = "fixture", "0123456789abcdef0123456789abcdef", 7
+		}),
+		"manual done": in(KindManualDone, func(c *Command) {
+			c.Network, c.Row, c.Revision = "whatsapp", "fedcba9876543210fedcba9876543210", 12
+		}),
 	}
 }
 
@@ -120,7 +127,7 @@ func fieldsOf(c *Command) map[string]any {
 	out := map[string]any{"kind": c.Kind, "version": c.Version}
 	for name, value := range c.values() {
 		switch name {
-		case "rep", "bridgeEpoch", "pinEpoch", "kv", "incarnation", "limit":
+		case "rep", "bridgeEpoch", "pinEpoch", "kv", "incarnation", "limit", "revision":
 			n, _ := strconv.ParseInt(value, 10, 64)
 			out[name] = n
 		case "typing":
@@ -351,7 +358,52 @@ func TestSignature(t *testing.T) {
 	if Op(KindTyping) != OpAmbient || Op(KindRead) != OpAmbient || Op(KindSend) != KindSend || Ambient(KindReact) {
 		t.Fatal("ops")
 	}
-	if len(Kinds()) != 15 {
+	if len(Kinds()) != 17 {
 		t.Fatalf("kinds: %v", Kinds())
+	}
+}
+
+// The ledger commands (3c-2b) name a row and its revision on a network and nothing else: a row ID
+// that isn't 32 lowercase hexadecimal characters, a revision below 1, and any field of another
+// kind (an account, a session, a payload: identifiers a command might smuggle in) are refused,
+// and both ride the cleanup grant, never their own kind's.
+func TestLedgerCommands(t *testing.T) {
+	ex := examples()
+	for _, name := range []string{"login cleanup", "manual done"} {
+		good := ex[name]
+		if Op(good.Kind) != OpCleanup || !Ledger(good.Kind) {
+			t.Fatalf("%s: op %q", name, Op(good.Kind))
+		}
+		cases := map[string]func(*Command){
+			"an uppercase row":        func(c *Command) { c.Row = strings.ToUpper(c.Row) },
+			"a short row":             func(c *Command) { c.Row = c.Row[:31] },
+			"no row":                  func(c *Command) { c.Row = "" },
+			"a revision of 0":         func(c *Command) { c.Revision = 0 },
+			"no network":              func(c *Command) { c.Network = "" },
+			"an account":              func(c *Command) { c.Account = "acct_Zx9" },
+			"a session":               func(c *Command) { c.Session = "cmd_connect0123456" },
+			"a payload (its own ids)": func(c *Command) { c.Payload = h(1) },
+		}
+		for what, change := range cases {
+			c := good
+			change(&c)
+			if _, err := Encode(&c); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("%s, %s: encoded (%v)", name, what, err)
+			}
+		}
+		raw, err := Encode(&good)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// An extra field appended to otherwise canonical bytes is refused on decode too.
+		parts, _ := unframe(raw)
+		extra := Frame(append(parts, []byte("target"), []byte("$evt:x"))...)
+		if _, err := Decode(extra); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s with an extra field decoded (%v)", name, err)
+		}
+		got, err := Decode(raw)
+		if err != nil || got.Row != good.Row || got.Revision != good.Revision || got.Network != good.Network {
+			t.Fatalf("%s: decoded as %+v (%v)", name, got, err)
+		}
 	}
 }

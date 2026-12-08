@@ -67,10 +67,23 @@ const (
 	KindLoginRenew  = "loginRenew"
 	KindLoginCancel = "loginCancel"
 	KindDisconnect  = "disconnect"
+	// The ledger commands (3c-2b): a cleanup of a provider-state ledger row, and the person's word
+	// that they removed what a row warned about themselves. Each names a row's ID and revision and
+	// nothing else to act on (the cleanup is built from the row's own stored identifiers and the
+	// host's material for it, never from the command), and both ride the `cleanup` grant.
+	KindLoginCleanup = "loginCleanup"
+	KindManualDone   = "manualDone"
 )
 
 // OpAmbient is the ambient grant's `op`.
 const OpAmbient = "ambient"
+
+// OpCleanup is the grant `op` both ledger commands need (gap 11: `manualDone`, which changes only
+// the ledger, rides the cleanup grant too). No other kind's grant is accepted for them.
+const OpCleanup = "cleanup"
+
+// Ledger says a kind is a ledger command, held to the targeting rule (3c-2b).
+func Ledger(kind string) bool { return kind == KindLoginCleanup || kind == KindManualDone }
 
 // Errors Decode and Encode end with. Each wraps ErrInvalid.
 var (
@@ -93,6 +106,8 @@ const (
 	tKey
 	tBool
 	tNetwork
+	// tRow is a ledger row's ID: 32 lowercase hexadecimal characters.
+	tRow
 )
 
 type field struct {
@@ -122,6 +137,7 @@ var (
 	network     = field{name: "network", typ: tNetwork}
 	session     = field{name: "session", typ: tToken}
 	inChat      = []field{account, chat, incarnation}
+	ledgerRow   = []field{network, {name: "row", typ: tRow}, {name: "revision", typ: tInt, min: 1}}
 )
 
 // schemas lists each kind's own fields (the common ones are every kind's).
@@ -146,6 +162,9 @@ var schemas = map[string][]field{
 	KindLoginRenew:  {network, session},
 	KindLoginCancel: {network, session},
 	KindDisconnect:  {account},
+	// The ledger commands name a row on a network at a revision, nothing more (3c-2b).
+	KindLoginCleanup: ledgerRow,
+	KindManualDone:   ledgerRow,
 }
 
 // Kinds lists every kind, sorted.
@@ -165,6 +184,9 @@ func Ambient(kind string) bool { return kind == KindRead || kind == KindTyping }
 func Op(kind string) string {
 	if Ambient(kind) {
 		return OpAmbient
+	}
+	if Ledger(kind) {
+		return OpCleanup
 	}
 	return kind
 }
@@ -203,6 +225,9 @@ type Command struct {
 	Flow        string
 	Session     string
 	Step        string
+	// Row and Revision name a ledger row (the ledger commands').
+	Row      string
+	Revision int64
 }
 
 // values is the command's fields by name, as encoded; an optional field left unset is absent.
@@ -245,6 +270,10 @@ func (c *Command) values() map[string]string {
 	set("flow", c.Flow)
 	set("session", c.Session)
 	set("step", c.Step)
+	set("row", c.Row)
+	if c.Revision != 0 {
+		v["revision"] = itoa(c.Revision)
+	}
 	return v
 }
 
@@ -348,6 +377,7 @@ func Decode(data []byte) (*Command, error) {
 	c.Limit, c.Before = num("limit"), values["before"]
 	c.Request, c.Ghost = values["request"], values["ghost"]
 	c.Network, c.Flow, c.Session, c.Step = values["network"], values["flow"], values["session"], values["step"]
+	c.Row, c.Revision = values["row"], num("revision")
 	return c, nil
 }
 
@@ -360,7 +390,8 @@ var (
 	networkForm = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	// idForm is a bridge-assigned ID (an opaque chat or account ID, an event ID, a step ID):
 	// printable ASCII without spaces or commas.
-	idForm = regexp.MustCompile(`^[\x21-\x2b\x2d-\x7e]{1,256}$`)
+	idForm  = regexp.MustCompile(`^[\x21-\x2b\x2d-\x7e]{1,256}$`)
+	rowForm = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
 
 // check validates every value against its field, and every required field's presence.
@@ -430,6 +461,8 @@ func valid(f field, value string) bool {
 		return value == "true" || value == "false"
 	case tNetwork:
 		return networkForm.MatchString(value)
+	case tRow:
+		return rowForm.MatchString(value)
 	}
 	return false
 }
