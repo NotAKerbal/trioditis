@@ -5,6 +5,10 @@
 //	bridge-trust init <marker id> <generation> make a new install's store, with its marker
 //	bridge-trust fence set|lift <network|*>   fence a network's bridge host (its effect gate
 //	                                          refuses everything) or lift it (3c; 3d's runner)
+//	bridge-trust ledger rows <network> [state...]
+//	bridge-trust ledger pointer <network> <login id>
+//	                                          the provider-state ledger's rows, or an account's
+//	                                          pointer, as JSON (read-only; 3c-2)
 //
 // Settings, from the environment:
 //
@@ -25,6 +29,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -109,6 +114,36 @@ func run(log zerolog.Logger, args []string) error {
 		}
 		log.Info().Str("scope", args[2]).Str("fence", args[1]).Msg("Fence changed")
 		return nil
+	case "ledger":
+		// Read-only: the provider-state ledger's rows on a network (3c-2), or an account's
+		// pointer, as JSON on stdout. Rows hold IDs, states and fingerprint digests, never a
+		// credential.
+		if len(args) < 3 || (args[1] != "rows" && args[1] != "pointer") || (args[1] == "pointer" && len(args) != 4) {
+			return errors.New("usage: bridge-trust ledger rows <network> [state...] | ledger pointer <network> <login id>")
+		}
+		store, err := trust.Open(dataDir, log.With().Str("db_section", "trust").Logger())
+		if err != nil {
+			return fmt.Errorf("opening the binding store: %w", err)
+		}
+		defer store.Close()
+		var out any
+		if args[1] == "rows" {
+			rows, err := store.LedgerRows(context.Background(), args[2], args[3:]...)
+			if err != nil {
+				return err
+			}
+			if rows == nil {
+				rows = []*trust.LedgerRow{}
+			}
+			out = rows
+		} else {
+			p, installing, err := store.AccountPointer(context.Background(), args[2], args[3])
+			if err != nil {
+				return err
+			}
+			out = map[string]any{"row": p.Row, "revision": p.Revision, "installing": installing}
+		}
+		return json.NewEncoder(os.Stdout).Encode(out)
 	case "fixture":
 		if fixtureCommand == nil {
 			return errors.New("this build has no fixture commands")
