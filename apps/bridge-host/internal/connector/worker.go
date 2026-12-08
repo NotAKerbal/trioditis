@@ -225,12 +225,17 @@ func retry(ctx context.Context, fn func() error) error {
 func (c *Connector) reportUnrun(ctx context.Context, cmd *protocol.Command, code string, refused bool) error {
 	switch cmd.Type {
 	case protocol.CommandSend, protocol.CommandEdit:
-		if _, err := c.Store.GetOutgoing(ctx, cmd.UserID, cmd.ClientMessageID); err == nil {
+		o := &owner{userID: cmd.UserID, loginID: cmd.LoginID}
+		if existing, err := c.Store.GetOutgoing(ctx, cmd.UserID, cmd.ClientMessageID); err == nil {
+			// Another attempt's row, which this command never took (3c review repair): this
+			// attempt's own outcome is told, and the row is left as it is.
+			if existing.CommandID != cmd.CommandID && c.retakable(existing) {
+				return c.emitSendStatus(ctx, o, cmd.ClientMessageID, protocol.StatusFailed, "", code)
+			}
 			return nil // it got as far as being recorded; its own status stands
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
-		o := &owner{userID: cmd.UserID, loginID: cmd.LoginID}
 		out := &store.Outgoing{UserID: cmd.UserID, LoginID: cmd.LoginID, ClientMessageID: cmd.ClientMessageID, Status: protocol.StatusFailed, Error: code}
 		if err := c.recordSend(ctx, o, out, true); err != nil && !errors.Is(err, errAlreadyRecorded) {
 			return err
@@ -270,10 +275,18 @@ func (c *Connector) RecoverCommands(ctx context.Context) error {
 		state := store.CommandDone
 		switch cmd.Type {
 		case protocol.CommandSend, protocol.CommandEdit:
-			if _, err := c.Store.GetOutgoing(ctx, cmd.UserID, cmd.ClientMessageID); errors.Is(err, store.ErrNotFound) {
+			existing, err := c.Store.GetOutgoing(ctx, cmd.UserID, cmd.ClientMessageID)
+			switch {
+			case errors.Is(err, store.ErrNotFound):
 				state = store.CommandQueued
-			} else if err != nil {
+			case err != nil:
 				return err
+			case existing.CommandID != cmd.CommandID && c.retakable(existing):
+				// Started, then stopped before it took the send from an earlier attempt that
+				// failed and never crossed (3c review repair): it never ran, so it runs again.
+				// A row that crossed, is unknown, is in flight or predates attempts is never
+				// taken: its status stands.
+				state = store.CommandQueued
 			}
 		case protocol.CommandLoginStart, protocol.CommandLoginSubmit:
 			if err = c.endLoginWithError(ctx, cmd.UserID, cmd.LoginSessionID, protocol.ErrInternal); err != nil {
@@ -307,14 +320,24 @@ func (c *Connector) SettleRestored(ctx context.Context) error {
 			cmd := qc.Command
 			switch cmd.Type {
 			case protocol.CommandSend, protocol.CommandEdit:
-				if _, err := c.Store.GetOutgoing(ctx, cmd.UserID, cmd.ClientMessageID); errors.Is(err, store.ErrNotFound) {
-					o := &owner{userID: cmd.UserID, loginID: cmd.LoginID}
+				existing, err := c.Store.GetOutgoing(ctx, cmd.UserID, cmd.ClientMessageID)
+				o := &owner{userID: cmd.UserID, loginID: cmd.LoginID}
+				switch {
+				case errors.Is(err, store.ErrNotFound):
 					out := &store.Outgoing{UserID: cmd.UserID, LoginID: cmd.LoginID, ClientMessageID: cmd.ClientMessageID, Status: protocol.StatusUnknown}
 					if err := c.recordSend(ctx, o, out, true); err != nil && !errors.Is(err, errAlreadyRecorded) {
 						return err
 					}
-				} else if err != nil {
+				case err != nil:
 					return err
+				case existing.CommandID != cmd.CommandID && c.retakable(existing):
+					// The backup has an earlier attempt that failed and never crossed, and this
+					// command queued to take it: on the original it may have since (3c review
+					// repair). The send is this attempt's now, unknown and possibly crossed, so
+					// its sendId is never taken again.
+					if err := c.recordRestoredAttempt(ctx, o, cmd); err != nil {
+						return err
+					}
 				}
 			case protocol.CommandLoginStart, protocol.CommandLoginSubmit:
 				if err := c.endLoginWithError(ctx, cmd.UserID, cmd.LoginSessionID, protocol.ErrInternal); err != nil {

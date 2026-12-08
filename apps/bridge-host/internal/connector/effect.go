@@ -263,3 +263,31 @@ func (c *Connector) recordUncrossed(ctx context.Context, o *owner, out *store.Ou
 	}
 	return settled, err
 }
+
+// retakable says an attempt at a send failed and never crossed, so a later attempt (another
+// command) may take its sendId: at the gate only, and never a send from before attempts existed.
+func (c *Connector) retakable(o *store.Outgoing) bool {
+	return c.atGate() && !o.LegacyAttempt() && !o.Crossed && o.Status == protocol.StatusFailed
+}
+
+// recordRestoredAttempt makes a restored queue's attempt the send's, unknown and possibly crossed
+// (SettleRestored), with its status event.
+func (c *Connector) recordRestoredAttempt(ctx context.Context, o *owner, cmd *protocol.Command) error {
+	evt := &protocol.Event{
+		Type: protocol.EventSendStatus, UserID: o.userID, LoginID: o.loginID,
+		ClientMessageID: cmd.ClientMessageID, Status: protocol.StatusUnknown, At: time.Now().UnixMilli(),
+	}
+	err := c.Store.Txn(ctx, func(ctx context.Context) error {
+		if err := c.Store.AdoptUnknown(ctx, cmd.UserID, cmd.ClientMessageID, cmd.CommandID); err != nil {
+			return err
+		}
+		return c.Store.Append(ctx, evt)
+	})
+	if errors.Is(err, store.ErrAttempt) {
+		return nil // taken meanwhile: its status stands
+	}
+	if err == nil {
+		c.Notify()
+	}
+	return err
+}

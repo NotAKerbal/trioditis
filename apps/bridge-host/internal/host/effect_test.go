@@ -21,6 +21,7 @@ import (
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/protocol"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/seal"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/store"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector/provider"
 )
@@ -728,5 +729,92 @@ func TestALegacySubmittedSendIsUnknownAtStart(t *testing.T) {
 	g.refused(t, "a legacy sendId", g.send(legacy, false), http.StatusConflict)
 	if g.count("send") != sends {
 		t.Fatal("a legacy sendId sent again")
+	}
+}
+
+// A command started and then cut off before it took the sendId from an earlier attempt that
+// failed and never crossed (the window between the worker's "started" and RetakeOutgoing) runs
+// again at the restart, and sends exactly once (3c review repair).
+func TestARetakeCutOffBeforeItTookTheSendRunsOnce(t *testing.T) { retakeCutOff(t, "") }
+
+// The same queue restored from a backup (deploy/trioditis restore): on the original, B may have
+// taken the send and sent it since, so after the restore the send is B's, unknown and possibly
+// crossed; B doesn't run, and its sendId is refused (3c review repair).
+func TestARestoredRetakeIsUnknown(t *testing.T) { retakeCutOff(t, "restore-1") }
+
+func retakeCutOff(t *testing.T, restoreID string) {
+	shortWire(t)
+	trust := newFakeTrust(t)
+	gw := newFakeGateway(t, "alice")
+	prov, sockets, web := newProviderServer(t)
+	var hold atomic.Bool
+	var offset atomic.Int64
+	dir := t.TempDir()
+	h := gatedHost(t, dir, gw, trust, &hold, sockets, web, &offset)
+	g := &gatedHarness{harness: h, trust: trust, prov: prov, offset: &offset, hold: &hold}
+	g.alice = trust.bind(t, "alice")
+	g.account = h.coreLogin(trust, g.alice, string(aliceLogin))
+	g.waitConnected()
+	g.chat = h.chatWith(aliceLogin, g.account, "bob", "m-bob-1")
+
+	// A: stalled before its check past its grant: failed, never crossed.
+	sendID := nextSendID()
+	stalls := g.net.Stalls()
+	stalls.Hold("before-check-send")
+	g.mustCommand(g.send(sendID, false))
+	waitUntil(t, "A at its stall", 10*time.Second, func() bool { return stalls.Reached("before-check-send") > 0 })
+	offset.Store(int64(61 * time.Second))
+	stalls.Release("before-check-send")
+	gw.waitFor(t, "A failed", statusFor(sendID, protocol.StatusFailed))
+	offset.Store(0)
+
+	// B: admitted while the worker is held, then left started as a crash would leave it.
+	hold.Store(true)
+	b := g.send(sendID, false)
+	g.mustCommand(b)
+	bID := "outbox-"
+	var body struct{ Command string }
+	_ = json.Unmarshal([]byte(b.Signed), &body)
+	raw, _ := command.Decode64(body.Command)
+	if c, err := command.Decode(raw); err == nil {
+		bID = c.CommandID
+	}
+	sends := g.count("send")
+	h.host.Stop()
+	h2 := buildHost(t, dir, gw, withTrust(trust, &hold), func(c *Config) {
+		c.Gated = true
+		c.FencePoll = 50 * time.Millisecond
+		c.RestoreID = restoreID
+	})
+	h2.net.Provider = &testconnector.ProviderConfig{Socket: sockets, HTTP: web}
+	h2.host.Connector.Clock = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	if err := h2.host.Store.SetCommandState(context.Background(), bID, store.CommandStarted); err != nil {
+		t.Fatal(err)
+	}
+	hold.Store(false)
+	if err := h2.host.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer h2.host.Stop()
+	g.harness = h2
+	if restoreID != "" {
+		gw.waitFor(t, "the restored B unknown", statusFor(sendID, protocol.StatusUnknown))
+		g.waitConnected()
+		time.Sleep(1500 * time.Millisecond)
+		out, err := h2.host.Store.GetOutgoing(context.Background(), "alice", sendID)
+		if err != nil || out.CommandID != bID || out.Status != protocol.StatusUnknown || !out.Crossed || g.count("send") != sends {
+			t.Fatalf("the restored row: %+v %v, sends %d", out, err, g.count("send")-sends)
+		}
+		g.refused(t, "the restored send's sendId", g.send(sendID, false), http.StatusConflict)
+		return
+	}
+	gw.waitFor(t, "B sent after the restart", statusFor(sendID, protocol.StatusSent))
+	time.Sleep(1500 * time.Millisecond)
+	if n := g.count("send") - sends; n != 1 {
+		t.Fatalf("B sent %d times", n)
+	}
+	out, err := h2.host.Store.GetOutgoing(context.Background(), "alice", sendID)
+	if err != nil || out.CommandID != bID || out.Status != protocol.StatusSent || !out.Crossed {
+		t.Fatalf("the row: %+v %v", out, err)
 	}
 }

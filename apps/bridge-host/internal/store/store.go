@@ -898,6 +898,25 @@ func (s *Store) RetakeOutgoing(ctx context.Context, userID, clientMessageID, com
 	return nil
 }
 
+// AdoptUnknown makes an attempt that may have gone out (a restored queue's, whose earlier
+// attempt failed and never crossed in the backup) the send's: unknown and possibly crossed, so
+// its sendId is never taken again.
+func (s *Store) AdoptUnknown(ctx context.Context, userID, clientMessageID, commandID string) error {
+	res, err := s.DB.Exec(ctx,
+		`UPDATE trioditis_outgoing SET status=$3, error='', command_id=$4, crossed=TRUE, updated_at=$5
+		 WHERE user_id=$1 AND client_message_id=$2 AND status=$6 AND crossed=FALSE AND command_id<>$4 AND command_id<>''`,
+		userID, clientMessageID, protocol.StatusUnknown, commandID, time.Now().UnixMilli(), protocol.StatusFailed)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrAttempt
+	}
+	return nil
+}
+
 // Cross sets a send attempt's crossing record: only for the command that holds it, while it
 // is submitted. Committed before it returns.
 func (s *Store) Cross(ctx context.Context, userID, clientMessageID, commandID string) error {
