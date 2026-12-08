@@ -337,6 +337,10 @@ type held struct {
 
 func (h *held) Release() { h.release() }
 
+// ErrStaleDisconnect is a disconnect whose account was replaced, for another person, while it
+// waited for the account's lock: it does nothing.
+var ErrStaleDisconnect = errors.New("ledger: the account was replaced while the disconnect waited")
+
 // errLeaseEnded is an install whose lease ended (its grant's deadline, or a fence's revocation)
 // before it wrote.
 var errLeaseEnded = errors.New("ledger: the install's lease has ended")
@@ -508,7 +512,7 @@ func (i *install) abort(ctx context.Context) bool {
 // that has landed. After a crash anywhere from the intent on, or a settling that ran out of its
 // retries, the reconciler deletes the local account (never reconnecting it) and settles the row
 // unknown. Outside the ledger, remote and local just run.
-func (l *Ledger) Disconnect(ctx context.Context, loginID, command string, deadline time.Time,
+func (l *Ledger) Disconnect(ctx context.Context, loginID, command string, deadline time.Time, current func() bool,
 	remote func(context.Context) effect.Outcome, local func(context.Context)) error {
 	cfg, st := l.config(), l.state()
 	if !cfg.Enabled {
@@ -523,6 +527,14 @@ func (l *Ledger) Disconnect(ctx context.Context, loginID, command string, deadli
 		return fmt.Errorf("ledger: waiting for the account's lock: %w", err)
 	}
 	defer unlock()
+	// The account it was asked to disconnect, still: an install that ran while it waited may have
+	// replaced the account under the same login ID for another person (bridgev2's
+	// DeleteOnConflict), and then nothing of it is this disconnect's to touch. The former owner's
+	// row was settled by that replacement (superseded, pending).
+	if !current() {
+		cfg.Log.Info().Str("command_id", command).Msg("A disconnect's account was replaced while it waited; left as it is")
+		return ErrStaleDisconnect
+	}
 	row, err := cfg.Store.LedgerRow(ctx, cfg.Network, loginID, store.LedgerKindAccount)
 	if errors.Is(err, store.ErrNotFound) {
 		// No ledger row: an account the ledger never held (stale). It is deleted locally only;

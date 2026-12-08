@@ -765,12 +765,18 @@ func (c *Connector) handleLogout(ctx context.Context, cmd *protocol.Command, che
 	}
 	go func() {
 		ctx := effect.WithPermit(c.Bridge.BackgroundCtx, permit)
-		err := ledger.Process().Disconnect(ctx, string(t.login.ID), permit.CommandID, deadline,
+		// Under the account's lock: the account is still the very object the command was admitted
+		// against, and still its person's.
+		current := func() bool {
+			cur := c.Bridge.GetCachedUserLoginByID(t.login.ID)
+			return cur == t.login && cur.UserMXID == t.userMXID
+		}
+		err := ledger.Process().Disconnect(ctx, string(t.login.ID), permit.CommandID, deadline, current,
 			func(ctx context.Context) effect.Outcome { return remoteLogout(ctx, t.login.Client) },
 			func(ctx context.Context) {
 				t.login.Delete(ctx, status.BridgeState{StateEvent: status.StateLoggedOut}, bridgev2.DeleteOpts{LogoutRemote: false})
 			})
-		if err != nil {
+		if err != nil && !errors.Is(err, ledger.ErrStaleDisconnect) {
 			c.Log.Warn().Str("error_type", errorType(err)).Msg("A disconnect didn't settle in the ledger; the reconciler settles it")
 		}
 	}()

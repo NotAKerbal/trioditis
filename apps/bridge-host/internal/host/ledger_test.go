@@ -14,6 +14,7 @@ import (
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/command"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/fingerprint"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ids"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ledger"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/protocol"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/store"
@@ -949,5 +950,65 @@ func TestADisconnectCrashedPartWayNeverReconnects(t *testing.T) {
 				t.Fatal("the disconnected account reconnected")
 			}
 		})
+	}
+}
+
+// A disconnect racing another person's install of the same account, which replaces it (bridgev2's
+// DeleteOnConflict) while the disconnect waits for the account's lock, leaves the replacement
+// untouched: its session isn't logged out, its account and row stay installed; the former owner's
+// row is superseded and pending (recheck repair, P1).
+func TestADisconnectRacingAnotherPersonsReplacement(t *testing.T) {
+	shortLedger(t, time.Hour)
+	g := startGated(t)
+	ctx := context.Background()
+	g.net.ReplaceOtherOwners.Store(true)
+	first, _ := g.host.Store.LedgerRow(ctx, ledgerNet, string(aliceLogin), store.LedgerKindAccount)
+	bob := g.trust.bind(t, "bob")
+	stalls := g.net.Stalls()
+	stalls.Hold("ledger-after-begin")
+	connect := g.trust.newCommand(bob, command.KindConnect)
+	connect.Network = ledgerNet
+	g.mustCommand(g.trust.signed(t, bob, connect, signedOpts{}))
+	session := connect.CommandID
+	waitUntil(t, "bob's login at its input", 10*time.Second, func() bool {
+		_, err := g.trust.ledger.LoginRow(ctx, ledgerNet, session)
+		return err == nil
+	})
+	input := g.trust.newCommand(bob, command.KindLoginInput)
+	input.Network, input.Session, input.Step = ledgerNet, session, "testnet.username"
+	env := g.sealForBridge("bob", session+"/testnet.username", protocol.LoginSubmitPlaintext{Input: map[string]string{"username": string(aliceLogin)}})
+	input.Payload = sealedHash(env)
+	g.mustCommand(g.trust.signed(t, bob, input, signedOpts{sealed: env}))
+	waitUntil(t, "bob's install held after step 1", 10*time.Second, func() bool { return stalls.Reached("ledger-after-begin") > 0 })
+	// Alice's disconnect of the account, admitted while it is still hers, waits for the lock.
+	logout := g.trust.newCommand(g.alice, command.KindDisconnect)
+	logout.Account = g.account
+	g.mustCommand(g.trust.signed(t, g.alice, logout, signedOpts{}))
+	time.Sleep(time.Second)
+	stalls.Release("ledger-after-begin")
+	waitUntil(t, "bob's install", 10*time.Second, func() bool { return g.row(session).State == trust.LedgerInstalled })
+	time.Sleep(2 * time.Second) // alice's disconnect has had the lock, and given up
+	bobs := g.row(session)
+	if bobs.State != trust.LedgerInstalled || bobs.Sub != bob.sub {
+		t.Fatalf("bob's row after the race: %+v", bobs)
+	}
+	if row, _ := g.host.Store.LedgerRow(ctx, ledgerNet, string(aliceLogin), store.LedgerKindAccount); row != bobs.ID {
+		t.Fatalf("the host row names %s", row)
+	}
+	if ptr, _, _ := g.trust.ledger.AccountPointer(ctx, ledgerNet, string(aliceLogin)); ptr.Row != bobs.ID {
+		t.Fatalf("the pointer: %+v", ptr)
+	}
+	ul, _ := g.host.Bridge.DB.UserLogin.GetByID(ctx, aliceLogin)
+	if ul == nil || ul.UserMXID != ids.UserMXID("bob") {
+		t.Fatalf("the account after the race: %+v", ul)
+	}
+	sid := g.providerSession(session)
+	for _, r := range g.prov.Records() {
+		if r.Type == "logout" && r.Ref == sid {
+			t.Fatal("the stale disconnect logged out the replacement's session")
+		}
+	}
+	if old := g.rowByID(first); old.State != trust.LedgerSuperseded || !old.Pending() {
+		t.Fatalf("alice's row: %+v", old)
 	}
 }

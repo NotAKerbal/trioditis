@@ -90,6 +90,10 @@ type Network struct {
 	// retry receipt can be checked against the send's crossing record.
 	sends map[string]sentBy
 
+	// ReplaceOtherOwners makes an install replace an account another person holds under the same
+	// login ID (bridgev2's DeleteOnConflict, as some connectors set it), for the checks.
+	ReplaceOtherOwners atomic.Bool
+
 	// Provider, if set, is the fake provider every class is written to (wire.go); stalls holds
 	// operations at the points a check names.
 	Provider *ProviderConfig
@@ -390,7 +394,8 @@ func (l *login) install(ctx context.Context, loginID string, sess effect.Install
 		meta.Session = string(sess.Material)
 	}
 	ul, err := l.user.NewLogin(effect.WithInstallSession(ctx, sess), &database.UserLogin{ID: networkid.UserLoginID(loginID), RemoteName: loginID, Metadata: meta}, &bridgev2.NewLoginParams{
-		LoadUserLogin: l.n.LoadUserLogin,
+		LoadUserLogin:    l.n.LoadUserLogin,
+		DeleteOnConflict: l.n.ReplaceOtherOwners.Load(),
 	})
 	if l.conn != nil {
 		_ = l.conn.Close()
