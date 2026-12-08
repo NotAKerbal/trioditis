@@ -207,6 +207,7 @@ func (l *login) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
 		l.n.stalls.wait(ctx, "before-login-dial")
 		conn, err := dialProvider(ctx, l.n.Provider.Socket, siteLoginDial, loginDial, loginSession(ctx), "login")
 		if err != nil {
+			l.n.notWritten(ctx, "login-dial", err)
 			l.n.call("loginDialRefused")
 			return nil, fmt.Errorf("test connector: the login's socket: %w", err)
 		}
@@ -233,6 +234,7 @@ func (l *login) SubmitUserInput(ctx context.Context, input map[string]string) (*
 	// the account is installed (bridgev2's NewLogin, its own check).
 	l.n.stalls.wait(ctx, "before-check-login-step")
 	if err := l.n.loginStep(ctx, loginSession(ctx), "username"); err != nil {
+		l.n.notWritten(ctx, "login-step", err)
 		l.n.call("loginStepRefused")
 		return nil, err
 	}
@@ -246,6 +248,7 @@ func (l *login) SubmitUserInput(ctx context.Context, input map[string]string) (*
 		l.conn = nil
 	}
 	if err != nil {
+		l.n.notWritten(ctx, "install", err)
 		l.n.call("installRefused")
 		return nil, err
 	}
@@ -520,6 +523,7 @@ func (c *Client) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMe
 		}
 		c.n.stalls.wait(ctx, "before-check-upload")
 		if err = c.n.upload(ctx, string(c.login.ID), data); err != nil {
+			c.n.notWritten(ctx, "upload", err)
 			return nil, fmt.Errorf("test connector: the upload: %w", err)
 		}
 	}

@@ -94,12 +94,17 @@ func (g *Gate) Refusals() map[string]int64 {
 	return out
 }
 
-func (g *Gate) refuse(site Site, code string) error {
+func (g *Gate) refuse(site Site, code string, p ...*Permit) error {
 	g.refusedLock.Lock()
 	g.refused[code]++
 	g.refusedLock.Unlock()
 	cfg := g.config()
-	cfg.Log.Info().Str("site", site.name).Str("code", code).Msg("Effect refused at the gate")
+	evt := cfg.Log.Info().Str("site", site.name).Str("code", code)
+	// The command it ran under (a signed command's ID, as the verifier logs it), if any.
+	if len(p) > 0 && p[0] != nil && p[0].CommandID != "" {
+		evt = evt.Str("command_id", p[0].CommandID)
+	}
+	evt.Msg("Effect refused at the gate")
 	return refuse(site, code)
 }
 
@@ -166,48 +171,48 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 	case site.class == ClassRedelivery:
 		r, ok := ctx.Value(redeliveryKey).(Redelivery)
 		if !ok || cfg.Crossings == nil {
-			return ctx, nil, g.refuse(site, CodeNotCrossed)
+			return ctx, nil, g.refuse(site, CodeNotCrossed, p)
 		}
 		crossed, err := cfg.Crossings.Crossed(ctx, r.UserID, r.SendID, r.CommandID)
 		if err != nil || !crossed {
-			return ctx, nil, g.refuse(site, CodeNotCrossed)
+			return ctx, nil, g.refuse(site, CodeNotCrossed, p)
 		}
 		userID = r.UserID
 	case site.class.needsPermit():
 		if p == nil {
-			return ctx, nil, g.refuse(site, CodeNoPermit)
+			return ctx, nil, g.refuse(site, CodeNoPermit, p)
 		}
 		if !contains(entry.Kinds, p.Kind) {
-			return ctx, nil, g.refuse(site, CodeKind)
+			return ctx, nil, g.refuse(site, CodeKind, p)
 		}
 	case userID == "":
 		// A read acts for the account's owner, who must be named.
-		return ctx, nil, g.refuse(site, CodeNoAccount)
+		return ctx, nil, g.refuse(site, CodeNoAccount, p)
 	}
 
 	// Core mode: the binding, the trust files and the fence, fresh; the epochs and key version
 	// the permit was admitted under; the grant's deadline.
 	if cfg.Authority != nil {
 		if userID == "" {
-			return ctx, nil, g.refuse(site, CodeNoAccount)
+			return ctx, nil, g.refuse(site, CodeNoAccount, p)
 		}
 		state, err := cfg.Authority.State(ctx, userID)
 		switch {
 		case errors.Is(err, ErrUnbound):
-			return ctx, nil, g.refuse(site, CodeUnbound)
+			return ctx, nil, g.refuse(site, CodeUnbound, p)
 		case err != nil:
-			return ctx, nil, g.refuse(site, CodeTrustUnavailable)
+			return ctx, nil, g.refuse(site, CodeTrustUnavailable, p)
 		case state.Fenced:
-			return ctx, nil, g.refuse(site, CodeFenced)
+			return ctx, nil, g.refuse(site, CodeFenced, p)
 		}
 		if site.class.needsPermit() {
 			if p.Sub == "" || p.Sub != state.Sub || p.Iss != state.Iss || p.Rep != state.Rep ||
 				p.BridgeEpoch != state.BridgeEpoch || p.PinEpoch != state.PinEpoch || p.KV != state.KV {
-				return ctx, nil, g.refuse(site, CodeEpoch)
+				return ctx, nil, g.refuse(site, CodeEpoch, p)
 			}
 			// The grant's exp is exclusive, to the nanosecond, with no skew after it.
 			if p.GrantExp <= 0 || !cfg.Now().Before(time.Unix(p.GrantExp, 0)) {
-				return ctx, nil, g.refuse(site, CodeExpired)
+				return ctx, nil, g.refuse(site, CodeExpired, p)
 			}
 		}
 	}
@@ -215,11 +220,11 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 	// Under a live lease: join it (every check above ran; no second lease).
 	if parent := leaseFrom(ctx); parent != nil {
 		if parent.Revoked() {
-			return ctx, nil, g.refuse(site, CodeRevoked)
+			return ctx, nil, g.refuse(site, CodeRevoked, p)
 		}
 		if parent.Live() {
 			if !parent.open() {
-				return ctx, nil, g.refuse(site, CodeFenced)
+				return ctx, nil, g.refuse(site, CodeFenced, p)
 			}
 			return ctx, &Lease{fence: g.Fence, parent: parent, site: site}, nil
 		}
@@ -231,7 +236,7 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 	}
 	lease, ok := g.Fence.acquire(scopes, site)
 	if !ok {
-		return ctx, nil, g.refuse(site, CodeFenced)
+		return ctx, nil, g.refuse(site, CodeFenced, p)
 	}
 	leaseCtx, cancel := context.WithCancel(ctx)
 	lease.mu.Lock()
@@ -245,15 +250,15 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 			lease.End()
 			cancel()
 			if lease.Revoked() {
-				return ctx, nil, g.refuse(site, CodeRevoked)
+				return ctx, nil, g.refuse(site, CodeRevoked, p)
 			}
-			return ctx, nil, g.refuse(site, CodeCrossing)
+			return ctx, nil, g.refuse(site, CodeCrossing, p)
 		}
 	}
 	// Revoked while the record was written: nothing leaves.
 	if lease.Revoked() {
 		lease.End()
-		return ctx, nil, g.refuse(site, CodeRevoked)
+		return ctx, nil, g.refuse(site, CodeRevoked, p)
 	}
 	return leaseCtx, lease, nil
 }

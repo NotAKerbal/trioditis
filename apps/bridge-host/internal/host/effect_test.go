@@ -256,22 +256,31 @@ func (g *gatedHarness) classes() []class {
 
 // move is a change made while an effect is stalled before its check, and its undoing.
 type move struct {
-	name       string
-	do, undo   func(g *gatedHarness, ambient bool)
-	waitOpenAt bool
+	name     string
+	do, undo func(g *gatedHarness, ambient bool)
+	// codes are how a stalled operation may end once released.
+	codes map[string]bool
 }
+
+var (
+	codesEpoch   = map[string]bool{effect.CodeEpoch: true}
+	codesUnbound = map[string]bool{effect.CodeUnbound: true}
+	// Under a fence the account's socket is closed too, so a write on it ends not connected;
+	// a dial, an HTTP request and the install meet the fence at the gate.
+	codesFence = map[string]bool{effect.CodeFenced: true, "not_connected": true}
+)
 
 func (g *gatedHarness) moves() []move {
 	f := g.trust
 	return []move{
-		{name: "the grant's deadline", do: func(g *gatedHarness, ambient bool) {
+		{name: "the grant's deadline", codes: map[string]bool{effect.CodeExpired: true}, do: func(g *gatedHarness, ambient bool) {
 			if ambient {
 				g.offset.Store(int64(121 * time.Second))
 			} else {
 				g.offset.Store(int64(61 * time.Second))
 			}
 		}, undo: func(g *gatedHarness, _ bool) { g.offset.Store(0) }},
-		{name: "the fence", do: func(g *gatedHarness, _ bool) {
+		{name: "the fence", codes: codesFence, do: func(g *gatedHarness, _ bool) {
 			f.fenced.Store(true)
 			waitUntil(g.t, "the fence to land", 15*time.Second, func() bool {
 				state, _ := effect.Process().Fence.State(effect.HostScope)
@@ -284,7 +293,7 @@ func (g *gatedHarness) moves() []move {
 				return state == effect.Open
 			})
 		}},
-		{name: "rep", do: func(g *gatedHarness, _ bool) {
+		{name: "rep", codes: codesEpoch, do: func(g *gatedHarness, _ bool) {
 			f.lock.Lock()
 			f.rep, f.servedRep = f.rep+1, f.servedRep+1
 			f.lock.Unlock()
@@ -295,7 +304,7 @@ func (g *gatedHarness) moves() []move {
 			f.lock.Unlock()
 			f.writeFiles(g.t)
 		}},
-		{name: "the bridge epoch", do: func(g *gatedHarness, _ bool) {
+		{name: "the bridge epoch", codes: codesEpoch, do: func(g *gatedHarness, _ bool) {
 			f.lock.Lock()
 			f.bridgeEpoch, f.servedBridgeEpoch = f.bridgeEpoch+1, f.servedBridgeEpoch+1
 			f.lock.Unlock()
@@ -306,7 +315,7 @@ func (g *gatedHarness) moves() []move {
 			f.lock.Unlock()
 			f.writeFiles(g.t)
 		}},
-		{name: "the pin epoch", do: func(g *gatedHarness, _ bool) {
+		{name: "the pin epoch", codes: codesEpoch, do: func(g *gatedHarness, _ bool) {
 			f.lock.Lock()
 			g.alice.pin++
 			f.lock.Unlock()
@@ -315,7 +324,7 @@ func (g *gatedHarness) moves() []move {
 			g.alice.pin--
 			f.lock.Unlock()
 		}},
-		{name: "the binding removed", do: func(g *gatedHarness, _ bool) {
+		{name: "the binding removed", codes: codesUnbound, do: func(g *gatedHarness, _ bool) {
 			f.lock.Lock()
 			delete(f.bound, "alice")
 			f.lock.Unlock()
@@ -324,7 +333,7 @@ func (g *gatedHarness) moves() []move {
 			f.bound["alice"] = g.alice
 			f.lock.Unlock()
 		}},
-		{name: "the binding replaced", do: func(g *gatedHarness, _ bool) {
+		{name: "the binding replaced", codes: codesEpoch, do: func(g *gatedHarness, _ bool) {
 			f.lock.Lock()
 			g.alice.sub = "person-alice-replaced"
 			f.lock.Unlock()
@@ -385,6 +394,7 @@ func TestEffectGateBoundaryMatrix(t *testing.T) {
 					before = g.helloLogins()
 				}
 				refusedBefore := g.refusals()
+				notWrittenBefore := g.net.Calls()
 				stalls.Hold(c.point)
 				var session, sendID string
 				if c.login {
@@ -400,7 +410,23 @@ func TestEffectGateBoundaryMatrix(t *testing.T) {
 				m.do(g, c.ambient)
 				stalls.Release(c.point)
 				waitUntil(t, "the release", 5*time.Second, func() bool { return stalls.Reached(c.point) == 0 })
-				waitUntil(t, "the gate's refusal", 15*time.Second, func() bool { return g.refusals() > refusedBefore })
+				// The stalled operation itself ends unwritten: refused at the gate (its code), or,
+				// under a fence, with its connection closed by the fence (not_connected).
+				point := strings.TrimPrefix(strings.TrimPrefix(c.point, "before-check-"), "before-")
+				var code string
+				waitUntil(t, "the operation's end", 15*time.Second, func() bool {
+					for k, n := range g.net.Calls() {
+						if n > notWrittenBefore[k] && strings.HasPrefix(k, "notWritten:"+point+":") {
+							code = strings.TrimPrefix(k, "notWritten:"+point+":")
+							return true
+						}
+					}
+					return false
+				})
+				if want := m.codes; !want[code] {
+					t.Fatalf("ended %q, not one of %v", code, want)
+				}
+				_ = refusedBefore
 				time.Sleep(300 * time.Millisecond)
 				if sendID != "" {
 					st := g.gw.waitFor(t, "the send settled", func(e *protocol.Event) bool {

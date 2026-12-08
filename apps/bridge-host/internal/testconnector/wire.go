@@ -502,9 +502,37 @@ func (n *Network) httpClient() *http.Client {
 	return n.http
 }
 
+// notWritten logs an act the connector didn't write, with why (the gate's code, or that there was
+// no connection to write on) and the command it ran under: the check stack's record of what each
+// stalled command came to. IDs and codes only.
+func (n *Network) notWritten(ctx context.Context, point string, err error) {
+	if err == nil || n.Bridge == nil {
+		return
+	}
+	code := effect.CodeOf(err)
+	switch {
+	case code != "":
+	case errors.Is(err, errNotConnected):
+		code = "not_connected"
+	case errors.Is(err, errAmbiguous):
+		code = "ambiguous"
+	case errors.Is(err, effect.ErrGateMissing):
+		code = "gate_missing"
+	default:
+		code = "error"
+	}
+	n.call("notWritten:" + point + ":" + code)
+	evt := n.Bridge.Log.Info().Str("point", point).Str("code", code)
+	if p := effect.Resolve(ctx); p != nil {
+		evt = evt.Str("command_id", p.CommandID)
+	}
+	evt.Msg("Fixture: not written")
+}
+
 // submit is one act of a client: held at its stall point, then written through the gate, or,
 // with no provider, only checked.
-func (c *Client) submit(ctx context.Context, point string, site effect.Site, frame map[string]any) (string, error) {
+func (c *Client) submit(ctx context.Context, point string, site effect.Site, frame map[string]any) (id string, err error) {
+	defer func() { c.n.notWritten(ctx, point, err) }()
 	c.n.stalls.wait(ctx, "before-check-"+point)
 	if c.wire == nil {
 		_, lease, err := effect.Check(ctx, site, frameAt)
@@ -518,7 +546,8 @@ func (c *Client) submit(ctx context.Context, point string, site effect.Site, fra
 }
 
 // submitQueued is a queued act (read marks, typing).
-func (c *Client) submitQueued(ctx context.Context, point string, site effect.Site, frame map[string]any) error {
+func (c *Client) submitQueued(ctx context.Context, point string, site effect.Site, frame map[string]any) (err error) {
+	defer func() { c.n.notWritten(ctx, point, err) }()
 	c.n.stalls.wait(ctx, "before-check-"+point)
 	if c.wire == nil {
 		_, lease, err := effect.Check(ctx, site, queueAt)
