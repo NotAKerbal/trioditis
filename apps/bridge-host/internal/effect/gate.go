@@ -217,6 +217,11 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 		}
 	}
 
+	// A send's first effect writes its crossing record, durable before anything leaves, on
+	// every path that lets it through, a joined lease's included (review repair: a send reached
+	// beneath a live read or dial lease must cross like any other).
+	crosses := p != nil && p.SendID != "" && site.class == ClassAct && cfg.Crossings != nil
+
 	// Under a live lease: join it (every check above ran; no second lease).
 	if parent := leaseFrom(ctx); parent != nil {
 		if parent.Revoked() {
@@ -225,6 +230,21 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 		if parent.Live() {
 			if !parent.open() {
 				return ctx, nil, g.refuse(site, CodeFenced, p)
+			}
+			if crosses {
+				if err := cfg.Crossings.Cross(ctx, p); err != nil {
+					if parent.Revoked() {
+						return ctx, nil, g.refuse(site, CodeRevoked, p)
+					}
+					return ctx, nil, g.refuse(site, CodeCrossing, p)
+				}
+				// Revoked or fenced while the record was written: nothing leaves.
+				if parent.Revoked() || !parent.Live() {
+					return ctx, nil, g.refuse(site, CodeRevoked, p)
+				}
+				if !parent.open() {
+					return ctx, nil, g.refuse(site, CodeFenced, p)
+				}
 			}
 			return ctx, &Lease{fence: g.Fence, parent: parent, site: site}, nil
 		}
@@ -244,8 +264,7 @@ func (g *Gate) check(ctx context.Context, site Site, at At) (context.Context, *L
 	lease.mu.Unlock()
 	leaseCtx = context.WithValue(leaseCtx, leaseKey, lease)
 
-	// A send's first effect: its crossing record, durable before anything leaves.
-	if p != nil && p.SendID != "" && site.class == ClassAct && cfg.Crossings != nil {
+	if crosses {
 		if err := cfg.Crossings.Cross(leaseCtx, p); err != nil {
 			lease.End()
 			cancel()

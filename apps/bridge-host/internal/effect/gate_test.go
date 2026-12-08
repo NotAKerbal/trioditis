@@ -40,9 +40,14 @@ type fakeCrossings struct {
 	crossed map[string]bool
 	fail    error
 	calls   int
+	// during, if set, runs while a record is written (a fence landing meanwhile).
+	during func()
 }
 
 func (c *fakeCrossings) Cross(ctx context.Context, p *Permit) error {
+	if c.during != nil {
+		c.during()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.calls++
@@ -298,5 +303,44 @@ func TestTheCommandKindsAreTheEncodingsOwn(t *testing.T) {
 		if e.Class.needsPermit() && len(e.Kinds) == 0 && e.Class != ClassCleanup {
 			t.Errorf("%s is an effect no permit covers", name)
 		}
+	}
+}
+
+// A send reached beneath a live lease (a read's, a dial's) joins it, and still writes its
+// crossing record before anything leaves (review repair).
+func TestASendJoinedToALiveLeaseCrossesFirst(t *testing.T) {
+	limits(t, time.Second, 50*time.Millisecond, 50*time.Millisecond)
+	g, _, cross, _ := coreGate(t)
+	dialSite := Declare("fixture/dial", ClassRead)
+	p := permit("send")
+	p.SendID = "s-nested"
+	dialCtx, dial, err := g.Dial(readCtx(), dialSite, At{Writer: WriterFixtureDial, Role: RoleAccount})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dial.End()
+	nested := WithPermit(dialCtx, p)
+	_, joined, err := g.Check(nested, testSend, frameAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if joined.parent != dial {
+		t.Fatal("the send didn't join the dial's lease")
+	}
+	// Durable before the write: the record is there as the gate returns.
+	if crossed, _ := cross.Crossed(context.Background(), "u1", "s-nested", "c1"); !crossed || cross.calls != 1 {
+		t.Fatalf("the joined send's record: crossed %v after %d calls", crossed, cross.calls)
+	}
+	joined.End()
+	// A record that can't be written refuses the joined send.
+	cross.fail = errors.New("taken")
+	if _, _, err = g.Check(nested, testSend, frameAt); CodeOf(err) != CodeCrossing {
+		t.Fatalf("a joined send whose record failed: %v", err)
+	}
+	cross.fail = nil
+	// The lease revoked while the record is written: nothing leaves.
+	cross.during = func() { g.Fence.StartNow(HostScope) }
+	if _, _, err = g.Check(nested, testSend, frameAt); CodeOf(err) != CodeRevoked {
+		t.Fatalf("a joined send revoked while crossing: %v", err)
 	}
 }
