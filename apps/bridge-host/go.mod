@@ -28,6 +28,7 @@ require (
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
 	maunium.net/go/mautrix v0.33.0
+	trioditis.invalid/hooked v0.0.0-00010101000000-000000000000
 )
 
 require (
@@ -176,3 +177,7 @@ replace go.mau.fi/mautrix-signal => ./third_party/mautrix-signal
 // mautrix (bridgev2) at the version required above, patched so the host learns how handling a
 // remote event really ended after bridgev2 stopped waiting for it. See third_party/README.md.
 replace maunium.net/go/mautrix => ./third_party/mautrix
+
+// The effect gate's test module, built like a fork (internal/effect/testdata/hooked; ADR 0016 of
+// the v2 repository, phase 3 slice 3c): only internal/effect's tests import it.
+replace trioditis.invalid/hooked => ./internal/effect/testdata/hooked

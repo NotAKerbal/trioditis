@@ -192,9 +192,19 @@ type NewLoginParams struct {
 //
 // This will automatically call LoadUserLogin after creating the UserLogin object.
 // The load method defaults to the network connector's LoadUserLogin method, but it can be overridden in params.
+// Trioditis: the account's install, an effect under the login's permit (effect gate, 3c).
+var effectSiteInstall = DeclareEffectSite("bridgev2/install", EffectInstall)
+
 func (user *User) NewLogin(ctx context.Context, data *database.UserLogin, params *NewLoginParams) (*UserLogin, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	// Trioditis: the one install point every network's login calls checks the login's permit
+	// before writing the account, and its lease covers the account's write.
+	if _, lease, err := effectCheck(ctx, effectSiteInstall, EffectAt{}); err != nil {
+		return nil, fmt.Errorf("the account's install was refused: %w", err)
+	} else {
+		defer lease.End()
 	}
 	data.BridgeID = user.BridgeID
 	data.UserMXID = user.MXID
