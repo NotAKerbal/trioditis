@@ -50,7 +50,6 @@ var registry = map[string]Entry{
 	"fixture/typing":     {Class: ClassAmbient, Writers: []string{WriterFixtureQueue}, Roles: []string{RoleAccount}, Kinds: []string{"typing"}},
 	"fixture/presence":   {Class: ClassAmbient, Writers: []string{WriterFixtureQueue}, Roles: []string{RoleAccount}, Kinds: []string{"typing"}},
 	"fixture/ping":       {Class: ClassRead, Writers: []string{WriterFixtureQueue}, Roles: []string{RoleAccount}},
-	"fixture/ack":        {Class: ClassRead, Writers: []string{WriterFixtureQueue}, Roles: []string{RoleAccount}},
 	"fixture/redeliver":  {Class: ClassRedelivery, Writers: []string{WriterFixtureFrame}, Roles: []string{RoleAccount}},
 	"fixture/upload":     {Class: ClassAct, Writers: []string{TableFixtureHTTP}, Kinds: sendKinds},
 	"fixture/login-step": {Class: ClassLogin, Writers: []string{TableFixtureHTTP}, Kinds: []string{"connect", "loginInput"}},
@@ -98,6 +97,18 @@ func Registered() map[string]Class {
 	out := make(map[string]Class, len(registry))
 	for name, e := range registry {
 		out[name] = e.Class
+	}
+	return out
+}
+
+// TableSites is every site a transport's table names, with its class: a table's lines are where
+// those sites are declared (the census's registry check).
+func TableSites() map[string]Class {
+	out := map[string]Class{}
+	for _, routes := range tables {
+		for _, r := range routes {
+			out[r.Site] = registry[r.Site].Class
+		}
 	}
 	return out
 }

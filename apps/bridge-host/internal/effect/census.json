@@ -1,0 +1,191 @@
+{
+  "targets": [
+    "./internal/testconnector",
+    "maunium.net/go/mautrix/bridgev2",
+    "trioditis.invalid/hooked"
+  ],
+  "linkRoots": [
+    "./cmd/bridge-host"
+  ],
+  "tags": [
+    "fixture"
+  ],
+  "effectPkg": "github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect",
+  "carriers": [
+    "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.wire).writer",
+    "(*trioditis.invalid/hooked.Client).writer"
+  ],
+  "transports": [
+    {
+      "func": "github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.dialProvider",
+      "kind": "dial",
+      "gate": "github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect.Dial"
+    },
+    {
+      "func": "github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.dialProvider",
+      "kind": "conn-write",
+      "gate": "github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect.Dial"
+    },
+    {
+      "func": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.wire).writer",
+      "kind": "conn-write",
+      "gate": "github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect.Check"
+    },
+    {
+      "func": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.wire).act",
+      "kind": "conn-write",
+      "gate": "github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect.Check"
+    },
+    {
+      "func": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Network).upload",
+      "kind": "client-do",
+      "gate": "github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect.Transport",
+      "via": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Network).httpClient"
+    },
+    {
+      "func": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Network).loginStep",
+      "kind": "client-do",
+      "gate": "github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect.Transport",
+      "via": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Network).httpClient"
+    },
+    {
+      "func": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Network).httpClient",
+      "kind": "http-client",
+      "gate": "github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect.Transport"
+    },
+    {
+      "func": "(*trioditis.invalid/hooked.Client).client",
+      "kind": "http-client",
+      "gate": "trioditis.invalid/hooked.effectTransport"
+    },
+    {
+      "func": "(*trioditis.invalid/hooked.Client).client",
+      "kind": "default-transport",
+      "gate": "trioditis.invalid/hooked.effectTransport"
+    },
+    {
+      "func": "(*trioditis.invalid/hooked.Client).Connect",
+      "kind": "dial",
+      "gate": "trioditis.invalid/hooked.effectDial"
+    },
+    {
+      "func": "(*trioditis.invalid/hooked.Client).Connect",
+      "kind": "client-do",
+      "gate": "trioditis.invalid/hooked.effectTransport",
+      "via": "(*trioditis.invalid/hooked.Client).client"
+    },
+    {
+      "func": "(*trioditis.invalid/hooked.Client).Connect",
+      "kind": "conn-write",
+      "gate": "trioditis.invalid/hooked.effectDial"
+    },
+    {
+      "func": "(*trioditis.invalid/hooked.Client).writer",
+      "kind": "conn-write",
+      "gate": "trioditis.invalid/hooked.effectCheck"
+    },
+    {
+      "func": "(*trioditis.invalid/hooked.Client).Upload",
+      "kind": "client-do",
+      "gate": "trioditis.invalid/hooked.effectTransport",
+      "via": "(*trioditis.invalid/hooked.Client).client"
+    }
+  ],
+  "calls": [
+    {
+      "caller": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.login).Start",
+      "callee": "github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.dialProvider",
+      "site": "fixture/login-dial"
+    },
+    {
+      "caller": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.wire).dial",
+      "callee": "github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.dialProvider",
+      "site": "fixture/dial"
+    },
+    {
+      "caller": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).HandleMatrixMessage",
+      "callee": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).submit",
+      "site": "fixture/send"
+    },
+    {
+      "caller": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).HandleMatrixEdit",
+      "callee": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).submit",
+      "site": "fixture/edit"
+    },
+    {
+      "caller": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).HandleMatrixReaction",
+      "callee": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).submit",
+      "site": "fixture/react"
+    },
+    {
+      "caller": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).HandleMatrixReactionRemove",
+      "callee": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).submit",
+      "site": "fixture/redact"
+    },
+    {
+      "caller": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).HandleMatrixMessageRemove",
+      "callee": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).submit",
+      "site": "fixture/redact"
+    },
+    {
+      "caller": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).HandleMatrixReadReceipt",
+      "callee": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).submitQueued",
+      "site": "fixture/read"
+    },
+    {
+      "caller": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).HandleMatrixTyping",
+      "callee": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).submitQueued",
+      "site": "fixture/typing"
+    },
+    {
+      "caller": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).RequestContactSync",
+      "callee": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).submit",
+      "site": "fixture/contacts"
+    },
+    {
+      "caller": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).FetchMessages",
+      "callee": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).submit",
+      "site": "fixture/history"
+    },
+    {
+      "caller": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.wire).redeliver",
+      "callee": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.wire).act",
+      "site": "fixture/redeliver"
+    },
+    {
+      "caller": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.wire).background",
+      "callee": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.wire).enqueue",
+      "site": "fixture/ping"
+    },
+    {
+      "caller": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.wire).background",
+      "callee": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.wire).enqueue",
+      "site": "fixture/presence"
+    },
+    {
+      "caller": "(*maunium.net/go/mautrix/bridgev2.User).NewLogin",
+      "callee": "maunium.net/go/mautrix/bridgev2.effectCheck",
+      "site": "bridgev2/install"
+    },
+    {
+      "caller": "(*trioditis.invalid/hooked.Client).Connect",
+      "callee": "trioditis.invalid/hooked.effectDial",
+      "site": "hooked/dial"
+    },
+    {
+      "caller": "(*trioditis.invalid/hooked.Client).Send",
+      "callee": "(*trioditis.invalid/hooked.Client).enqueue",
+      "site": "hooked/send"
+    },
+    {
+      "caller": "(*trioditis.invalid/hooked.Client).Typing",
+      "callee": "(*trioditis.invalid/hooked.Client).enqueue",
+      "site": "hooked/typing"
+    },
+    {
+      "caller": "(*trioditis.invalid/hooked.Client).Ping",
+      "callee": "(*trioditis.invalid/hooked.Client).enqueue",
+      "site": "hooked/ping"
+    }
+  ]
+}
