@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -71,8 +73,9 @@ func init() {
 					}
 					logins := n.Bridge.GetAllCachedUserLogins()
 					delivered, err := queue.take(len(logins), func(id, text string) error {
+						chat, sender := fixtureChatOf(text)
 						for _, login := range logins {
-							if err := n.Incoming(login.ID, fixtureChat, fixtureSender, networkid.MessageID(id), text, time.Now()); err != nil {
+							if err := n.Incoming(login.ID, chat, sender, networkid.MessageID(id), text, time.Now()); err != nil {
 								return err
 							}
 						}
@@ -108,6 +111,20 @@ func init() {
 		},
 	})
 }
+
+// fixtureChatOf is the chat a marker arrives in: "to:<name> …" is a direct chat with <name>
+// (lowercase letters and digits), so a check can have several chats (3c's stack checks stall one
+// command per chat at once); any other marker is the fixture contact's.
+func fixtureChatOf(text string) (networkid.PortalID, networkid.UserID) {
+	if rest, ok := strings.CutPrefix(text, "to:"); ok {
+		if name, _, ok := strings.Cut(rest, " "); ok && fixtureContact.MatchString(name) {
+			return networkid.PortalID("dm-" + name), networkid.UserID(name)
+		}
+	}
+	return fixtureChat, fixtureSender
+}
+
+var fixtureContact = regexp.MustCompile(`^[a-z0-9]{1,32}$`)
 
 // writeCalls replaces <dir>/connector-calls.json with the connector's call counts.
 func writeCalls(dir string, calls map[string]int64) {

@@ -45,6 +45,19 @@ func (s *Store) FixtureRestore(ctx context.Context, userID string) error {
 	})
 }
 
+// FixtureKV moves a binding's key version by delta (the person's keys replaced, as far as an
+// effect admitted under the old ones can tell).
+func (s *Store) FixtureKV(ctx context.Context, userID string, delta int64) error {
+	res, err := s.db.Exec(ctx, `UPDATE trust_binding SET kv = kv + $2 WHERE user_id=$1`, userID, delta)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrUnbound
+	}
+	return nil
+}
+
 // FixturePinEpoch moves a binding's pin epoch by delta (a replacement, as far as an effect
 // admitted under the old one can tell).
 func (s *Store) FixturePinEpoch(ctx context.Context, userID string, delta int64) error {
