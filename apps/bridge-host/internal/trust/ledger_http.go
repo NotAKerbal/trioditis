@@ -152,7 +152,7 @@ func (s *Service) handleDisconnected(r *http.Request, req *LedgerRequest) (*Ledg
 	if !rowID(req.Row) {
 		return nil, ErrLedgerBadRequest
 	}
-	return s.Store.Disconnected(r.Context(), req.Network, req.Row, req.LoginID)
+	return s.Store.Disconnected(r.Context(), req.Network, req.Row, req.LoginID, req.Outcome)
 }
 
 func (s *Service) handleLedgerRows(w http.ResponseWriter, r *http.Request) {

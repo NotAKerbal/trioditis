@@ -17,6 +17,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/provisionutil"
+	"maunium.net/go/mautrix/bridgev2/status"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -751,15 +752,46 @@ func (c *Connector) handleLogout(ctx context.Context, cmd *protocol.Command, che
 	if err != nil || check {
 		return err
 	}
+	if !c.atGate() {
+		go t.login.Logout(c.Bridge.BackgroundCtx)
+		return nil
+	}
+	// At the gate (3c-2): the remote logout runs under the disconnect's permit, serialized with
+	// the account's installs, and the account's ledger row is settled by what the provider said.
+	permit := accountPermit(cmd, t)
+	deadline := time.Now().Add(2 * time.Minute)
+	if permit.GrantExp > 0 {
+		deadline = time.Unix(permit.GrantExp, 0)
+	}
 	go func() {
-		t.login.Logout(c.Bridge.BackgroundCtx)
-		// The account's ledger row is cleaned once its session is logged out and its user_login
-		// deleted (3c-2).
-		if err := ledger.Process().Disconnected(c.Bridge.BackgroundCtx, string(t.login.ID)); err != nil {
-			c.Log.Warn().Str("error_type", errorType(err)).Msg("Settling a disconnected account's ledger row failed; the reconciler settles it")
+		ctx := effect.WithPermit(c.Bridge.BackgroundCtx, permit)
+		err := ledger.Process().Disconnect(ctx, string(t.login.ID), deadline, func(ctx context.Context) effect.Outcome {
+			outcome := remoteLogout(ctx, t.login.Client)
+			t.login.Delete(ctx, status.BridgeState{StateEvent: status.StateLoggedOut}, bridgev2.DeleteOpts{LogoutRemote: false})
+			return outcome
+		})
+		if err != nil {
+			c.Log.Warn().Str("error_type", errorType(err)).Msg("A disconnect didn't settle in the ledger; the reconciler settles it")
 		}
 	}()
 	return nil
+}
+
+// LogoutReporter is a network client whose remote logout says what it came to (3c-2): removed
+// or absent only on the provider's own word.
+type LogoutReporter interface {
+	LogoutRemoteOutcome(ctx context.Context) effect.Outcome
+}
+
+// remoteLogout logs the client out at the provider and says what came of it. A connector that
+// doesn't report (upstream's LogoutRemote returns nothing, and logs its failures) is unknown,
+// never removed: its session may still be live.
+func remoteLogout(ctx context.Context, client bridgev2.NetworkAPI) effect.Outcome {
+	if r, ok := client.(LogoutReporter); ok {
+		return r.LogoutRemoteOutcome(ctx)
+	}
+	client.LogoutRemote(ctx)
+	return effect.OutcomeUnknown
 }
 
 // numberIDNetworks are the networks where a contact's ID can be their phone number (on

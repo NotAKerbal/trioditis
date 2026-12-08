@@ -13,6 +13,7 @@ import (
 
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/command"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect"
+	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/fingerprint"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/ledger"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/protocol"
 	"github.com/NotAKerbal/trioditis/apps/bridge-host/internal/store"
@@ -574,6 +575,35 @@ func TestALoginHeldPastItsDeadlineIsRefusedAsExpired(t *testing.T) {
 	}
 }
 
+// providerSession is the session the fake provider made for a login session.
+func (g *gatedHarness) providerSession(session string) string {
+	for _, r := range g.prov.Records() {
+		if r.Type == "session" && r.Session == session {
+			return r.Ref
+		}
+	}
+	return ""
+}
+
+// removedAt says the fake provider removed a session.
+func (g *gatedHarness) removedAt(sid string) bool {
+	for _, r := range g.prov.Records() {
+		if r.Type == "session-removed" && r.Ref == sid {
+			return true
+		}
+	}
+	return false
+}
+
+func sessionDigest(t *testing.T, sid string) string {
+	t.Helper()
+	d, err := fingerprint.Token(ledgerNet, fingerprint.KindFixtureSession, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(d)
+}
+
 // holdAnInstallRetrying installs loginID with its step 3 failing (the trust service stopped), so
 // the install retries in the background, holding the account's locks and no lease, held at
 // ledger-retry-finish. It returns the install's login session.
@@ -637,5 +667,108 @@ func TestAnInstallWaitingForItsAccountsLockHoldsNoLease(t *testing.T) {
 				g.trust.fenced.Store(false)
 			}
 		})
+	}
+}
+
+// A disconnect settles the row whose session it logged out by the provider's own word (review
+// repair, P1): cleaned only when the provider removed the session; when it refused, or its answer
+// never came, the row is unknown and pending (the session may still be live), the pointer and
+// the host row cleared either way.
+func TestADisconnectSettlesByTheProvidersWord(t *testing.T) {
+	cases := []struct {
+		name, sw string
+		want     string
+		removed  bool
+	}{
+		{"removed", "", trust.LedgerCleaned, true},
+		{"refused", "fail-logout", trust.LedgerUnknown, false},
+		{"withheld", "withhold-logout", trust.LedgerUnknown, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			shortLedger(t, time.Hour)
+			wait := testconnector.LogoutWait
+			testconnector.LogoutWait = time.Second
+			t.Cleanup(func() { testconnector.LogoutWait = wait })
+			g := startGated(t)
+			g.t = t
+			ctx := context.Background()
+			rowID, _ := g.host.Store.LedgerRow(ctx, ledgerNet, string(aliceLogin), store.LedgerKindAccount)
+			row := g.rowByID(rowID)
+			var sid string
+			for _, r := range g.prov.Records() {
+				if r.Type == "session" && sessionDigest(t, r.Ref) == row.Fingerprint {
+					sid = r.Ref
+				}
+			}
+			if sid == "" {
+				t.Fatal("no provider session for the account's row")
+			}
+			if c.sw != "" {
+				g.prov.Set(c.sw, true)
+			}
+			logout := g.trust.newCommand(g.alice, command.KindDisconnect)
+			logout.Account = g.account
+			g.mustCommand(g.trust.signed(t, g.alice, logout, signedOpts{}))
+			waitUntil(t, "the row settled", 10*time.Second, func() bool { return g.rowByID(rowID).State != trust.LedgerInstalled })
+			if c.sw != "" {
+				g.prov.Set(c.sw, false)
+			}
+			r := g.rowByID(rowID)
+			if r.State != c.want || (c.want == trust.LedgerUnknown) != r.Pending() {
+				t.Fatalf("after the disconnect: %+v", r)
+			}
+			if g.removedAt(sid) != c.removed {
+				t.Fatalf("the provider removed the session: %v, want %v", g.removedAt(sid), c.removed)
+			}
+			if ptr, _, _ := g.trust.ledger.AccountPointer(ctx, ledgerNet, string(aliceLogin)); ptr.Row != "" {
+				t.Fatalf("the pointer: %+v", ptr)
+			}
+			waitUntil(t, "the host row gone", 5*time.Second, func() bool {
+				_, err := g.host.Store.LedgerRow(ctx, ledgerNet, string(aliceLogin), store.LedgerKindAccount)
+				return errors.Is(err, store.ErrNotFound)
+			})
+		})
+	}
+}
+
+// A disconnect racing a reinstall of the account (review repair, P1): it waits for the
+// reinstall's lock, then logs out and settles the row it captured, the reinstall's own; the
+// session it removed at the provider is exactly that row's, and the replaced row stays
+// superseded and pending (its session never logged out).
+func TestADisconnectRacingAReinstall(t *testing.T) {
+	shortLedger(t, time.Hour)
+	g := startGated(t)
+	ctx := context.Background()
+	first, _ := g.host.Store.LedgerRow(ctx, ledgerNet, string(aliceLogin), store.LedgerKindAccount)
+	stalls := g.net.Stalls()
+	stalls.Hold("ledger-before-finish")
+	session, step := g.beginLogin(testconnector.FlowUsername)
+	g.submit(session, step, map[string]string{"username": string(aliceLogin)}, nil)
+	waitUntil(t, "the reinstall at step 3", 10*time.Second, func() bool { return stalls.Reached("ledger-before-finish") > 0 })
+	logout := g.trust.newCommand(g.alice, command.KindDisconnect)
+	logout.Account = g.account
+	g.mustCommand(g.trust.signed(t, g.alice, logout, signedOpts{}))
+	time.Sleep(time.Second)
+	if g.net.Calls()["logoutRemote"] != 0 {
+		t.Fatal("the disconnect logged out while a reinstall of the account held its lock")
+	}
+	stalls.Release("ledger-before-finish")
+	second := g.row(session)
+	waitUntil(t, "the disconnect settled", 15*time.Second, func() bool {
+		r := g.rowByID(second.ID)
+		return r.State == trust.LedgerCleaned || r.State == trust.LedgerUnknown
+	})
+	r2, r1 := g.rowByID(second.ID), g.rowByID(first)
+	if r2.State != trust.LedgerCleaned || !g.removedAt(g.providerSession(session)) || sessionDigest(t, g.providerSession(session)) != r2.Fingerprint {
+		t.Fatalf("the disconnect settled %+v, removing %v", r2, g.removedAt(g.providerSession(session)))
+	}
+	if r1.State != trust.LedgerSuperseded || !r1.Pending() {
+		t.Fatalf("the replaced row: %+v", r1)
+	}
+	for _, rec := range g.prov.Records() {
+		if rec.Type == "session-removed" && sessionDigest(t, rec.Ref) == r1.Fingerprint {
+			t.Fatal("the replaced row's session was logged out")
+		}
 	}
 }

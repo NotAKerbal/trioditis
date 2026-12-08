@@ -772,9 +772,13 @@ func (s *Store) LoseAccount(ctx context.Context, network, rowID string) (*Ledger
 	return s.settleInstalling(ctx, network, rowID, true)
 }
 
-// Disconnected settles an installed row whose account the person disconnected (the provider's
-// session logged out): `cleaned`, and the pointer moves to none.
-func (s *Store) Disconnected(ctx context.Context, network, rowID, loginID string) (*LedgerRow, error) {
+// Disconnected settles an installed row whose account the person disconnected, on the provider's
+// own word: `cleaned` (it confirmed the session's removal) or `absent` (it says there is no such
+// session); the pointer moves to none. A disconnect with no such word is LoseAccount's (unknown).
+func (s *Store) Disconnected(ctx context.Context, network, rowID, loginID, outcome string) (*LedgerRow, error) {
+	if outcome != LedgerCleaned && outcome != LedgerAbsent {
+		return nil, ErrLedgerBadRequest
+	}
 	var out *LedgerRow
 	err := s.txn(ctx, func(ctx context.Context) error {
 		r, err := s.LedgerRowByID(ctx, rowID)
@@ -796,8 +800,8 @@ func (s *Store) Disconnected(ctx context.Context, network, rowID, loginID string
 				return err
 			}
 		}
-		r.State = LedgerCleaned
-		if err = s.moveEntries(ctx, r, EntryCleaned, EntryLive); err != nil {
+		r.State = outcome
+		if err = s.moveEntries(ctx, r, outcome, EntryLive); err != nil {
 			return err
 		}
 		if err = s.save(ctx, r); err != nil {

@@ -280,3 +280,20 @@ func InstallSessionFrom(ctx context.Context) (InstallSession, bool) {
 	s, ok := ctx.Value(installKey{}).(InstallSession)
 	return s, ok
 }
+
+// Outcome is what a removal at the provider came to (a disconnect's remote logout, 3c-2; a
+// cleanup's, 3c-2b), as the connector reports it. Only removed and absent are evidence that
+// nothing of the session is left; anything else leaves it pending.
+type Outcome string
+
+const (
+	// OutcomeRemoved: the provider confirmed it removed the session.
+	OutcomeRemoved Outcome = "removed"
+	// OutcomeAbsent: the provider says no such session exists.
+	OutcomeAbsent Outcome = "absent"
+	// OutcomeFailed: the provider refused or failed, or the request never left (the gate refused
+	// it): the session may still be live.
+	OutcomeFailed Outcome = "failed"
+	// OutcomeUnknown: no answer, or a connector that reports none.
+	OutcomeUnknown Outcome = "unknown"
+)

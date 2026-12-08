@@ -156,6 +156,8 @@ type LedgerRequest struct {
 	Origin    string     `json:"origin,omitempty"`
 	Installed *EntrySpec `json:"installed,omitempty"`
 	Base      *Pointer   `json:"base,omitempty"`
+	// Outcome is a disconnect's: `cleaned` or `absent`, on the provider's word.
+	Outcome string `json:"outcome,omitempty"`
 }
 
 // LedgerAnswer is a ledger write's answer: the row as it stands after the write.

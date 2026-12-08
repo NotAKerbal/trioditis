@@ -144,6 +144,12 @@
       "via": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Network).httpClient"
     },
     {
+      "func": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Client).LogoutRemoteOutcome",
+      "kind": "client-do",
+      "gate": "github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect.Transport",
+      "via": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Network).httpClient"
+    },
+    {
       "func": "(*github.com/NotAKerbal/trioditis/apps/bridge-host/internal/testconnector.Network).httpClient",
       "kind": "http-client",
       "gate": "github.com/NotAKerbal/trioditis/apps/bridge-host/internal/effect.Transport"

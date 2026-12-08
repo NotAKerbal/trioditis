@@ -6,12 +6,15 @@
 package testconnector
 
 import (
+	"bytes"
 	"context"
 	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -162,7 +165,15 @@ func (n *Network) GetName() bridgev2.BridgeName {
 	}
 }
 
-func (n *Network) GetDBMetaTypes() database.MetaTypes { return database.MetaTypes{} }
+func (n *Network) GetDBMetaTypes() database.MetaTypes {
+	return database.MetaTypes{UserLogin: func() any { return &LoginMeta{} }}
+}
+
+// LoginMeta is an account's metadata: the provider's session it holds (as a real connector keeps
+// its session), which its remote logout names (3c-2). A pasted session's is empty.
+type LoginMeta struct {
+	Session string `json:"session,omitempty"`
+}
 
 func (n *Network) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 	return &bridgev2.NetworkGeneralCapabilities{}
@@ -374,7 +385,11 @@ func (l *login) SubmitUserInput(ctx context.Context, input map[string]string) (*
 // steps), holding the session named.
 func (l *login) install(ctx context.Context, loginID string, sess effect.InstallSession) (*bridgev2.LoginStep, error) {
 	l.n.stalls.wait(ctx, "before-check-install")
-	ul, err := l.user.NewLogin(effect.WithInstallSession(ctx, sess), &database.UserLogin{ID: networkid.UserLoginID(loginID), RemoteName: loginID}, &bridgev2.NewLoginParams{
+	meta := &LoginMeta{}
+	if sess.Kind == fingerprint.KindFixtureSession {
+		meta.Session = string(sess.Material)
+	}
+	ul, err := l.user.NewLogin(effect.WithInstallSession(ctx, sess), &database.UserLogin{ID: networkid.UserLoginID(loginID), RemoteName: loginID, Metadata: meta}, &bridgev2.NewLoginParams{
 		LoadUserLogin: l.n.LoadUserLogin,
 	})
 	if l.conn != nil {
@@ -471,7 +486,50 @@ func (c *Client) Disconnect() {
 
 func (c *Client) IsLoggedIn() bool                 { return true }
 func (c *Client) LogoutRemote(ctx context.Context) { c.n.call("logoutRemote") }
-func (c *Client) self() networkid.UserID           { return networkid.UserID(c.login.ID) }
+
+// LogoutWait bounds a remote logout's request. A variable so tests can shorten it.
+var LogoutWait = 10 * time.Second
+
+// LogoutRemoteOutcome logs the account's session out at the provider (a disconnect's, under its
+// permit, through the gate) and says what the provider answered: removed or absent on its word,
+// failed when it refused or the request never left, unknown with no answer (3c-2).
+func (c *Client) LogoutRemoteOutcome(ctx context.Context) effect.Outcome {
+	c.n.call("logoutRemote")
+	meta, _ := c.login.Metadata.(*LoginMeta)
+	if c.n.Provider == nil || meta == nil || meta.Session == "" {
+		return effect.OutcomeUnknown
+	}
+	ctx, cancel := context.WithTimeout(ctx, LogoutWait)
+	defer cancel()
+	data, _ := json.Marshal(map[string]string{"session": meta.Session})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.n.Provider.HTTP+"/logout", bytes.NewReader(data))
+	if err != nil {
+		return effect.OutcomeFailed
+	}
+	resp, err := c.n.httpClient().Do(req)
+	switch {
+	case errors.Is(err, effect.ErrRefused) || errors.Is(err, effect.ErrGateMissing):
+		c.n.notWritten(ctx, "logout", err)
+		return effect.OutcomeFailed
+	case err != nil:
+		return effect.OutcomeUnknown
+	}
+	defer resp.Body.Close()
+	var answer struct {
+		Result string `json:"result"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&answer) != nil {
+		return effect.OutcomeFailed
+	}
+	switch answer.Result {
+	case "removed":
+		return effect.OutcomeRemoved
+	case "absent":
+		return effect.OutcomeAbsent
+	}
+	return effect.OutcomeUnknown
+}
+func (c *Client) self() networkid.UserID { return networkid.UserID(c.login.ID) }
 func (c *Client) IsThisUser(_ context.Context, userID networkid.UserID) bool {
 	return userID == c.self()
 }

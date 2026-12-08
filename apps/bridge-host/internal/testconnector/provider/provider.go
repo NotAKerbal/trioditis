@@ -67,6 +67,8 @@ type Provider struct {
 	nextConn int
 	conns    map[int]*conn
 	switches map[string]bool
+	// sessions are the sessions the provider holds (made by a login step, removed by a logout).
+	sessions map[string]bool
 }
 
 type conn struct {
@@ -78,7 +80,7 @@ type conn struct {
 
 // New makes a provider that keeps its state and switches in dir ("" for memory only).
 func New(dir string) *Provider {
-	return &Provider{Dir: dir, conns: map[int]*conn{}, switches: map[string]bool{}}
+	return &Provider{Dir: dir, conns: map[int]*conn{}, switches: map[string]bool{}, sessions: map[string]bool{}}
 }
 
 // Set turns a switch on or off (Go tests).
@@ -236,9 +238,45 @@ func (p *Provider) routes() http.Handler {
 		}
 		answer := map[string]string{"ok": "true"}
 		if step == "username" || step == "pin" {
-			answer["session"] = "s-" + newID()
+			sid := "s-" + newID()
+			p.mu.Lock()
+			p.sessions[sid] = true
+			p.mu.Unlock()
+			p.record(Record{Session: session, Type: "session", Ref: sid})
+			answer["session"] = sid
 		}
 		_ = json.NewEncoder(w).Encode(answer)
+	})
+	// A remote logout (3c-2) names one session. It is removed as it arrives (recorded
+	// session-removed), unless "fail-logout" is on (refused, 500, the session left live); with
+	// "withhold-logout" the answer is then withheld. A session it doesn't hold is absent.
+	mux.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Session string `json:"session"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+		p.record(Record{Type: "logout", Ref: body.Session})
+		if p.on("fail-logout") {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		p.mu.Lock()
+		held := p.sessions[body.Session]
+		delete(p.sessions, body.Session)
+		p.mu.Unlock()
+		result := "absent"
+		if held {
+			result = "removed"
+			p.record(Record{Type: "session-removed", Ref: body.Session})
+		}
+		for p.on("withhold-logout") {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"result": result})
 	})
 	mux.HandleFunc("GET /state", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(p.Records())

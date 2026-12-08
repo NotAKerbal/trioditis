@@ -322,7 +322,7 @@ func TestLedgerCleanupTriesAndManualDone(t *testing.T) {
 	}
 	// Disconnecting an installed account cleans its row and clears its pointer.
 	inst := install(t, s, alice, "d", "acct", OriginMade, key("sd"))
-	if inst = ok(t)(s.Disconnected(ctx, "fixture", inst.ID, "acct")); inst.State != LedgerCleaned {
+	if inst = ok(t)(s.Disconnected(ctx, "fixture", inst.ID, "acct", LedgerCleaned)); inst.State != LedgerCleaned {
 		t.Fatalf("disconnected: %+v", inst)
 	}
 	if p, _, _ := s.AccountPointer(ctx, "fixture", "acct"); p.Row != "" || p.Revision != 2 {

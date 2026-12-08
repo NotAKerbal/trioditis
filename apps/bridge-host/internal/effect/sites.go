@@ -77,6 +77,8 @@ var registry = map[string]Entry{
 		Changes: &Change{Kind: "fixture-key", Policy: "confirmed"}},
 	"fixture/login-secret": {Class: ClassLogin, Writers: []string{TableFixtureHTTP}, Kinds: loginKinds,
 		Changes: &Change{Kind: "fixture-secret", Policy: "best-effort"}},
+	// The fixture's remote logout (a disconnect's), under the disconnect command's permit (3c-2).
+	"fixture/logout": {Class: ClassAct, Writers: []string{TableFixtureHTTP}, Kinds: []string{"disconnect"}},
 	"fixture/login-pin": {Class: ClassLogin, Writers: []string{TableFixtureHTTP}, Kinds: loginKinds,
 		Changes: &Change{Kind: "fixture-pin", Policy: "manual"}},
 	// bridgev2's own (third_party/mautrix): the account's install in User.NewLogin.
@@ -109,6 +111,7 @@ var tables = map[string][]Route{
 		{Method: http.MethodPost, Path: "/login/key", Site: "fixture/login-key"},
 		{Method: http.MethodPost, Path: "/login/secret", Site: "fixture/login-secret"},
 		{Method: http.MethodPost, Path: "/login/pin", Site: "fixture/login-pin"},
+		{Method: http.MethodPost, Path: "/logout", Site: "fixture/logout"},
 	},
 	TableHookedHTTP: {
 		{Method: http.MethodGet, Path: "/stream", Site: "hooked/stream"},
