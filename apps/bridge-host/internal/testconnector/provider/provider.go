@@ -63,6 +63,10 @@ type Provider struct {
 	Dir string
 
 	mu       sync.Mutex
+	// pub serializes publication: a snapshot is taken and written to Dir/state.json under it, so
+	// state.json only ever moves forward, one whole snapshot at a time (two recorders at once could
+	// otherwise rename an older snapshot last, or interleave their writes in the temp file).
+	pub sync.Mutex
 	records  []Record
 	nextConn int
 	conns    map[int]*conn
@@ -115,6 +119,8 @@ func (p *Provider) Records() []Record {
 
 func (p *Provider) record(r Record) {
 	r.At = time.Now().UnixMilli()
+	p.pub.Lock()
+	defer p.pub.Unlock()
 	p.mu.Lock()
 	p.records = append(p.records, r)
 	data, _ := json.Marshal(p.records)
