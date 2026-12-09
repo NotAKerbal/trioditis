@@ -80,13 +80,35 @@ type Target struct {
 	Iss, Sub string
 	// Cleanup is a loginCleanup's (else a manualDone's).
 	Cleanup bool
+	// Command is the ledger command's ID (an operator order's ID for an order): the one command
+	// that may resume what it already recorded (resumable).
+	Command string
+}
+
+// resumable says the row holds this very command's own record, one revision on from the one the
+// command named: a cleanup it crossed (still crossed into cleanup) or a manual-done it recorded.
+// That command, redelivered (a host database restored to before it, so its admission runs again in
+// full), goes on from its record: the store's write answers it as it stands, the cleanup's removals
+// and its settling run for it, and no try is spent. Anything else at that revision (another
+// command's record, or the same command's at any other revision, so after anything moved the row
+// since, its own settling included) is refused like any stale command.
+func resumable(row *trust.LedgerRow, t Target) bool {
+	if t.Command == "" || row.CleanupCommand != t.Command || row.Revision != t.Revision+1 {
+		return false
+	}
+	if t.Cleanup {
+		return row.State == trust.LedgerCleanupCrossed && row.Pending()
+	}
+	return row.State == trust.LedgerManualDone
 }
 
 // CheckTarget is the targeting rule, read uncached: the row's person is the command's, the row is
 // on this host's network and in the current trust generation, at the revision named, and in a state
 // the command may act on (unknown, superseded, or crossed into cleanup within its three tries,
 // with something a cleanup can do, for a cleanup; those for manual-done); a cleanup is also refused
-// while a row holding one of the row's keys is installing or installed. It answers the row.
+// while a row holding one of the row's keys is installing or installed. The one exception to the
+// revision, state, tries and reservation clauses is the command's own record (resumable), checked
+// only once the person, network and generation are the command's. It answers the row.
 func CheckTarget(ctx context.Context, rows RowChecks, t Target) (*trust.LedgerRow, error) {
 	row, generation, reserved, err := rows.LedgerRow(ctx, t.Network, t.Row)
 	switch {
@@ -102,6 +124,8 @@ func CheckTarget(ctx context.Context, rows RowChecks, t Target) (*trust.LedgerRo
 		return nil, &TargetError{Code: RefusedOwner}
 	case row.Generation != generation:
 		return nil, &TargetError{Code: RefusedGeneration}
+	case resumable(row, t):
+		return row, nil
 	case row.Revision != t.Revision:
 		return nil, &TargetError{Code: RefusedRevision}
 	case (row.State != trust.LedgerUnknown && row.State != trust.LedgerSuperseded && row.State != trust.LedgerCleanupCrossed) || !row.Pending():
@@ -166,7 +190,8 @@ func (l *Ledger) Cleanup(ctx context.Context, run CleanupRun, remover Remover, r
 		return nil, &TargetError{Code: RefusedNoRemover}
 	}
 	p := run.Permit
-	if p == nil || p.LedgerRow != run.Target.Row || p.Kind != "loginCleanup" || p.CommandID == "" {
+	if p == nil || p.LedgerRow != run.Target.Row || p.Kind != "loginCleanup" || p.CommandID == "" ||
+		run.Target.Command != p.CommandID {
 		return nil, errors.New("ledger: a cleanup needs its own permit naming its row")
 	}
 	// The row's account and keys, read to take their locks (read again under them).
@@ -274,6 +299,9 @@ func (l *Ledger) ManualDone(ctx context.Context, command string, t Target, rows 
 	if !cfg.Enabled {
 		return nil, &TargetError{Code: RefusedNoRemover}
 	}
+	if t.Command != command {
+		return nil, errors.New("ledger: a manual-done's target names its own command")
+	}
 	if _, err := CheckTarget(ctx, rows, t); err != nil {
 		return nil, err
 	}
@@ -380,6 +408,7 @@ func (l *Ledger) runOrder(ctx context.Context, o trust.Order, remover Remover, r
 		return nil
 	}
 	_, err = l.Cleanup(ctx, CleanupRun{Permit: p, Order: o.ID, LastCheck: last,
-		Target: Target{Network: cfg.Network, Row: o.Row, Revision: o.Revision, Iss: o.Iss, Sub: o.Sub, Cleanup: true}}, remover, rows)
+		Target: Target{Network: cfg.Network, Row: o.Row, Revision: o.Revision, Iss: o.Iss, Sub: o.Sub, Cleanup: true,
+			Command: o.ID}}, remover, rows)
 	return err
 }

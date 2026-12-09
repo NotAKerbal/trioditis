@@ -447,3 +447,62 @@ func TestStep2RetriesASerializationFailure(t *testing.T) {
 		t.Fatal("a rolled-back install left a host row")
 	}
 }
+
+// A cleanup command redelivered after the host's database was restored to before it resumes its
+// own crossing (review repair, P2): C crossed the row from N to N+1 and its removal was refused;
+// the host database is restored to a copy from before C was admitted, so C's ID is unknown there
+// and the relay's redelivery is admitted again in full; the targeting rule recognises the row's own
+// crossing by C at N+1, and C goes on: its removal reaches the provider, the row settles cleaned,
+// and no second try is spent. Another command at N is refused meanwhile, and C redelivered again
+// after its settling (the host restored once more) is refused, nothing reaching the provider.
+func TestACleanupResumesAfterAHostDatabaseRestore(t *testing.T) {
+	shortLedger(t, time.Hour)
+	wait := testconnector.CleanupWait
+	testconnector.CleanupWait = time.Second
+	t.Cleanup(func() { testconnector.CleanupWait = wait })
+	g := startGated(t)
+	t.Cleanup(ledger.Process().Wait)
+	old, sid := g.supersede()
+	snap := g.snapshot() // from before C
+
+	g.prov.Set("fail-cleanup", true)
+	c := g.cleanupCmd(g.alice, command.KindLoginCleanup, old.ID, old.Revision, signedOpts{})
+	before := connector.CleanupsRun()
+	g.mustCommand(c)
+	cleanupsDone(t, before)
+	crossed := g.rowByID(old.ID)
+	if crossed.State != trust.LedgerCleanupCrossed || crossed.Tries != 1 || crossed.Revision != old.Revision+1 ||
+		!g.prov.Holds("session:"+sid) {
+		t.Fatalf("C's refused removal: %+v (held %v)", crossed, g.prov.Holds("session:"+sid))
+	}
+	// Another command at the revision C named is refused (C crossed once).
+	if status, _ := g.command(g.cleanupCmd(g.alice, command.KindLoginCleanup, old.ID, old.Revision, signedOpts{})); status != http.StatusConflict {
+		t.Fatalf("another command at N: %d", status)
+	}
+	g.prov.Set("fail-cleanup", false)
+
+	// The host's database back to before C; the relay redelivers C.
+	g.restart(snap)
+	removals := g.cleanups("cleanup")
+	before = connector.CleanupsRun()
+	if status, body := g.command(c); status != http.StatusAccepted {
+		t.Fatalf("C redelivered after the restore: %d %s", status, body)
+	}
+	cleanupsDone(t, before)
+	settled := g.rowByID(old.ID)
+	if settled.State != trust.LedgerCleaned || settled.Tries != 1 || settled.CleanupCommand != crossed.CleanupCommand ||
+		g.prov.Holds("session:"+sid) || g.cleanups("cleanup") != removals+1 {
+		t.Fatalf("C resumed: %+v, %d removals", settled, g.cleanups("cleanup")-removals)
+	}
+
+	// Restored once more and redelivered after its settling: refused, nothing at the provider.
+	g.restart(snap)
+	removals = g.cleanups("cleanup")
+	if status, _ := g.command(c); status != http.StatusConflict {
+		t.Fatalf("C redelivered after its settling: %d", status)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if r := g.rowByID(old.ID); r.Revision != settled.Revision || g.cleanups("cleanup") != removals {
+		t.Fatalf("a settled C changed something: %+v", r)
+	}
+}

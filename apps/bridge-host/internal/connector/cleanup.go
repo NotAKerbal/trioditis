@@ -23,7 +23,7 @@ import (
 // ledgerTarget is what a ledger command names, for the person it was admitted under.
 func (c *Connector) ledgerTarget(cmd *protocol.Command) ledger.Target {
 	t := ledger.Target{Network: c.Network, Row: cmd.LedgerRow, Revision: cmd.LedgerRevision,
-		Cleanup: cmd.Type == protocol.CommandLoginCleanup}
+		Cleanup: cmd.Type == protocol.CommandLoginCleanup, Command: cmd.CommandID}
 	if a := cmd.Admitted; a != nil {
 		t.Iss, t.Sub = a.Iss, a.Sub
 	}
