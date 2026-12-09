@@ -80,9 +80,19 @@ type Target struct {
 	Iss, Sub string
 	// Cleanup is a loginCleanup's (else a manualDone's).
 	Cleanup bool
-	// Command is the ledger command's ID (an operator order's ID for an order): the one command
-	// that may resume what it already recorded (resumable).
+	// Command is the ledger command's ID (an operator order's ID for an order) and ByOrder which
+	// of the two it is: the one command that may resume what it already recorded (resumable). The
+	// two IDs' domains overlap, so a record is matched on both.
 	Command string
+	ByOrder bool
+}
+
+// by is the kind of command a target's record names.
+func (t Target) by() string {
+	if t.ByOrder {
+		return trust.CleanupByOrder
+	}
+	return trust.CleanupBySigned
 }
 
 // resumable says the row holds this very command's own record, one revision on from the one the
@@ -93,7 +103,7 @@ type Target struct {
 // command's record, or the same command's at any other revision, so after anything moved the row
 // since, its own settling included) is refused like any stale command.
 func resumable(row *trust.LedgerRow, t Target) bool {
-	if t.Command == "" || row.CleanupCommand != t.Command || row.Revision != t.Revision+1 {
+	if t.Command == "" || row.CleanupCommand != t.Command || row.CleanupBy != t.by() || row.Revision != t.Revision+1 {
 		return false
 	}
 	if t.Cleanup {
@@ -191,7 +201,8 @@ func (l *Ledger) Cleanup(ctx context.Context, run CleanupRun, remover Remover, r
 	}
 	p := run.Permit
 	if p == nil || p.LedgerRow != run.Target.Row || p.Kind != "loginCleanup" || p.CommandID == "" ||
-		run.Target.Command != p.CommandID {
+		run.Target.Command != p.CommandID || run.Target.ByOrder != p.ByOrder || p.ByOrder != (run.Order != "") ||
+		(run.Order != "" && run.Order != p.CommandID) {
 		return nil, errors.New("ledger: a cleanup needs its own permit naming its row")
 	}
 	// The row's account and keys, read to take their locks (read again under them).
@@ -260,7 +271,7 @@ func (l *Ledger) Cleanup(ctx context.Context, run CleanupRun, remover Remover, r
 		}
 	}
 	cfg.stall(ctx, "cleanup-before-settle")
-	req := trust.LedgerRequest{Network: cfg.Network, Row: crossed.ID, CommandID: p.CommandID, Results: results}
+	req := trust.LedgerRequest{Network: cfg.Network, Row: crossed.ID, CommandID: p.CommandID, Order: run.Order, Results: results}
 	settled, err := l.write(context.WithoutCancel(ctx), "cleanup-settle", req)
 	if err == nil {
 		cfg.Log.Info().Str("row", settled.ID).Str("state", settled.State).Int("confirmed", len(results)).Msg("Cleanup settled")
@@ -326,7 +337,12 @@ func (c cleanups) Crossed(ctx context.Context, p *effect.Permit) error {
 	if err != nil {
 		return err
 	}
-	if row.State != trust.LedgerCleanupCrossed || row.CleanupCommand != p.CommandID || row.Iss != p.Iss || row.Sub != p.Sub {
+	by := trust.CleanupBySigned
+	if p.ByOrder {
+		by = trust.CleanupByOrder
+	}
+	if row.State != trust.LedgerCleanupCrossed || row.CleanupCommand != p.CommandID || row.CleanupBy != by ||
+		row.Iss != p.Iss || row.Sub != p.Sub {
 		return errors.New("ledger: the row isn't crossed into cleanup by this command")
 	}
 	return nil
@@ -392,7 +408,8 @@ func (l *Ledger) runOrder(ctx context.Context, o trust.Order, remover Remover, r
 		return &TargetError{Code: RefusedOwner}
 	}
 	p := &effect.Permit{CommandID: o.ID, Kind: "loginCleanup", UserID: row.UserID, Account: row.LoginID, Iss: b.Iss, Sub: b.Sub,
-		Rep: b.Rep, BridgeEpoch: b.BridgeEpoch, PinEpoch: b.PinEpoch, KV: b.KV, GrantExp: o.ExpiresAt / 1000, LedgerRow: o.Row}
+		Rep: b.Rep, BridgeEpoch: b.BridgeEpoch, PinEpoch: b.PinEpoch, KV: b.KV, GrantExp: o.ExpiresAt / 1000, LedgerRow: o.Row,
+		ByOrder: true}
 	last := func(ctx context.Context) error {
 		now, err := bindings.BindingFor(ctx, row.UserID, cfg.Network)
 		switch {
@@ -409,6 +426,6 @@ func (l *Ledger) runOrder(ctx context.Context, o trust.Order, remover Remover, r
 	}
 	_, err = l.Cleanup(ctx, CleanupRun{Permit: p, Order: o.ID, LastCheck: last,
 		Target: Target{Network: cfg.Network, Row: o.Row, Revision: o.Revision, Iss: o.Iss, Sub: o.Sub, Cleanup: true,
-			Command: o.ID}}, remover, rows)
+			Command: o.ID, ByOrder: true}}, remover, rows)
 	return err
 }

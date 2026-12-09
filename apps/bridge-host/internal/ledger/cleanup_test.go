@@ -30,8 +30,21 @@ const (
 // still crossed (its removal not yet answered).
 func crossedBy(command string, revision int64, tries int64) *trust.LedgerRow {
 	return &trust.LedgerRow{ID: row1, Network: "fixture", Iss: "iss", Sub: alice, Generation: 1, Revision: revision,
-		State: trust.LedgerCleanupCrossed, Tries: tries, CleanupCommand: command,
+		State: trust.LedgerCleanupCrossed, Tries: tries, CleanupCommand: command, CleanupBy: trust.CleanupBySigned,
 		Entries: []trust.LedgerEntry{{Kind: "fixture-session", Policy: trust.PolicyConfirmed, State: trust.EntryCleanupCrossed}}}
+}
+
+// byOrder is the same row crossed by an operator's order with that ID.
+func byOrder(r *trust.LedgerRow) *trust.LedgerRow {
+	r.CleanupBy = trust.CleanupByOrder
+	return r
+}
+
+// orderTarget is an operator's order of that ID, for the revision it was ordered at.
+func orderTarget(id string, revision int64) Target {
+	t := target(id, revision, true)
+	t.ByOrder = true
+	return t
 }
 
 func target(command string, revision int64, cleanup bool) Target {
@@ -98,6 +111,21 @@ func TestCheckTargetResumesOnlyTheCommandsOwnRecord(t *testing.T) {
 			return r
 		}(), generation: 1}, target(cmdC, 6, true), RefusedRevision},
 	}
+	// The two IDs' domains overlap (an order's ID is a valid signed command's): a record is the
+	// command's own only when its kind is the command's too (review repair).
+	const orderID = "order-0123456789abcdef0123456789abcdef"
+	cases = append(cases, []struct {
+		name string
+		rows oneRow
+		t    Target
+		want string
+	}{
+		{"a signed command posing as an order's crossing (its ID the order's)", oneRow{row: byOrder(crossedBy(orderID, 7, 3)), generation: 1}, target(orderID, 6, true), RefusedRevision},
+		{"an order posing as a signed command's crossing (its ID the command's)", oneRow{row: crossedBy(cmdC, 7, 1), generation: 1}, orderTarget(cmdC, 6), RefusedRevision},
+		{"a signed manual-done posing as an order's crossing", oneRow{row: byOrder(crossedBy(orderID, 7, 1)), generation: 1}, target(orderID, 6, false), RefusedRevision},
+		{"the order's own retry", oneRow{row: byOrder(crossedBy(orderID, 7, 3)), generation: 1}, orderTarget(orderID, 6), ""},
+		{"a record with no kind (from before it)", oneRow{row: func() *trust.LedgerRow { r := crossedBy(cmdC, 7, 1); r.CleanupBy = ""; return r }(), generation: 1}, target(cmdC, 6, true), RefusedRevision},
+	}...)
 	for _, c := range cases {
 		_, err := CheckTarget(ctx, c.rows, c.t)
 		if got := code(err); got != c.want {

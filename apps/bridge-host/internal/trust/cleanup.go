@@ -23,6 +23,7 @@ import (
 // now count from their last change), and the operator's cleanup orders.
 const schema4 = `
 ALTER TABLE trust_ledger_row ADD COLUMN cleanup_command TEXT NOT NULL DEFAULT '';
+ALTER TABLE trust_ledger_row ADD COLUMN cleanup_by TEXT NOT NULL DEFAULT '';
 ALTER TABLE trust_ledger_row ADD COLUMN pending_since BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE trust_ledger_entry ADD COLUMN cleanup_seq BIGINT NOT NULL DEFAULT 0;
 UPDATE trust_ledger_row SET pending_since=updated_at
@@ -39,6 +40,12 @@ CREATE TABLE trust_ledger_order (
 	expires_at BIGINT NOT NULL,
 	taken_by   TEXT   NOT NULL DEFAULT ''
 )`
+
+// What crossed a row (trustproto's).
+const (
+	CleanupBySigned = trustproto.CleanupBySigned
+	CleanupByOrder  = trustproto.CleanupByOrder
+)
 
 // OrderTTL is how long an operator's cleanup order waits for its host to take it.
 const OrderTTL = 10 * time.Minute
@@ -115,8 +122,20 @@ func (s *Store) CrossCleanup(ctx context.Context, c CleanupCross) (*LedgerRow, e
 		if err = s.owned(ctx, r, c.Network, c.Iss, c.Sub); err != nil {
 			return err
 		}
-		if r.State == LedgerCleanupCrossed && r.CleanupCommand == c.Command && r.Revision == c.Revision+1 {
-			out = r // crossed already by this command (a retry whose answer was lost)
+		by := CleanupBySigned
+		if c.Order != "" {
+			by = CleanupByOrder
+		}
+		if r.State == LedgerCleanupCrossed && r.CleanupBy == by && r.CleanupCommand == c.Command && r.Revision == c.Revision+1 {
+			// Crossed already by this very command, of this kind (a retry whose answer was lost, or
+			// one redelivered after the host's database was restored): an order's retry is still
+			// held to its order, taken by this crossing.
+			if c.Order != "" {
+				if err = s.takeOrder(ctx, c); err != nil {
+					return err
+				}
+			}
+			out = r
 			return nil
 		}
 		if r.Revision != c.Revision {
@@ -153,7 +172,7 @@ func (s *Store) CrossCleanup(ctx context.Context, c CleanupCross) (*LedgerRow, e
 				}
 			}
 		}
-		r.State, r.Tries, r.CleanupCommand = LedgerCleanupCrossed, r.Tries+1, c.Command
+		r.State, r.Tries, r.CleanupCommand, r.CleanupBy = LedgerCleanupCrossed, r.Tries+1, c.Command, by
 		if err = s.save(ctx, r); err != nil {
 			return err
 		}
@@ -188,8 +207,8 @@ func (s *Store) CrossCleanup(ctx context.Context, c CleanupCross) (*LedgerRow, e
 // one waits for the person's check; a manual one for manual-done). With nothing left pending the
 // row is `cleaned` (or `absent`, if nothing it settled was removed); otherwise it stays crossed
 // and holds its keys. Answered as it stands when this command already settled it.
-func (s *Store) SettleCleanup(ctx context.Context, network, row, command string, results map[int]string) (*LedgerRow, error) {
-	if !rowID(row) || !tokenish(command, 128) {
+func (s *Store) SettleCleanup(ctx context.Context, network, row, command, by string, results map[int]string) (*LedgerRow, error) {
+	if !rowID(row) || !tokenish(command, 128) || (by != CleanupBySigned && by != CleanupByOrder) {
 		return nil, ErrLedgerBadRequest
 	}
 	for _, outcome := range results {
@@ -206,7 +225,7 @@ func (s *Store) SettleCleanup(ctx context.Context, network, row, command string,
 		if r.Network != network {
 			return ErrLedgerOwner
 		}
-		if r.CleanupCommand != command {
+		if r.CleanupCommand != command || r.CleanupBy != by {
 			// Crossed again since by another command (or never by this one): this cleanup's word is
 			// no longer the row's to take; the later one settles it.
 			return ErrLedgerStale
@@ -281,7 +300,7 @@ func (s *Store) ManualDone(ctx context.Context, m ManualReq) (*LedgerRow, error)
 		if err = s.owned(ctx, r, m.Network, m.Iss, m.Sub); err != nil {
 			return err
 		}
-		if r.State == LedgerManualDone && r.CleanupCommand == m.Command {
+		if r.State == LedgerManualDone && r.CleanupBy == CleanupBySigned && r.CleanupCommand == m.Command {
 			out = r
 			return nil
 		}
@@ -292,7 +311,7 @@ func (s *Store) ManualDone(ctx context.Context, m ManualReq) (*LedgerRow, error)
 			return ErrLedgerState
 		}
 		keys := r.Keys()
-		r.State, r.CleanupCommand = LedgerManualDone, m.Command
+		r.State, r.CleanupCommand, r.CleanupBy = LedgerManualDone, m.Command, CleanupBySigned
 		if err = s.moveEntries(ctx, r, EntryManualDone, EntryPending, EntryCleanupCrossed); err != nil {
 			return err
 		}

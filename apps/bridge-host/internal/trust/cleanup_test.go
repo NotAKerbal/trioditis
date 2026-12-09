@@ -68,7 +68,7 @@ func TestCleanupTargetingInTheStore(t *testing.T) {
 	released := state(t, s, pasted.ID)
 	cleaned := unknownRow(t, s, alice, "c", keyEntry(key("c")))
 	cleaned = ok(t)(s.CrossCleanup(ctx, cross(alice, cleaned, "cx")))
-	cleaned = ok(t)(s.SettleCleanup(ctx, "fixture", cleaned.ID, "cx", map[int]string{0: EntryCleaned}))
+	cleaned = ok(t)(s.SettleCleanup(ctx, "fixture", cleaned.ID, "cx", CleanupBySigned, map[int]string{0: EntryCleaned}))
 	for name, row := range map[string]*LedgerRow{"installed": inst, "installing": installing, "released": released, "cleaned": cleaned} {
 		if row.State != map[string]string{"installed": LedgerInstalled, "installing": LedgerInstalling, "released": LedgerReleased, "cleaned": LedgerCleaned}[name] {
 			t.Fatalf("%s row is %s", name, row.State)
@@ -149,16 +149,16 @@ func TestCleanupSettlesByEntry(t *testing.T) {
 		t.Fatalf("what crossed: %+v", c1.Entries)
 	}
 	// Another command's word on this crossing is refused.
-	if _, err := s.SettleCleanup(ctx, "fixture", r.ID, "cmd-other", map[int]string{0: EntryCleaned}); code(err) != "stale" {
+	if _, err := s.SettleCleanup(ctx, "fixture", r.ID, "cmd-other", CleanupBySigned, map[int]string{0: EntryCleaned}); code(err) != "stale" {
 		t.Fatalf("another command's settling: %v", err)
 	}
 	// The key confirmed removed; the secret's answer lost (it stays crossed).
-	c1 = ok(t)(s.SettleCleanup(ctx, "fixture", r.ID, "cmd-1", map[int]string{0: EntryCleaned}))
+	c1 = ok(t)(s.SettleCleanup(ctx, "fixture", r.ID, "cmd-1", CleanupBySigned, map[int]string{0: EntryCleaned}))
 	if c1.State != LedgerCleanupCrossed || c1.Entries[0].State != EntryCleaned || c1.Entries[1].State != EntryCleanupCrossed {
 		t.Fatalf("after the first cleanup: %+v", c1)
 	}
 	// Settling again with the same word changes nothing (no revision raised).
-	if again := ok(t)(s.SettleCleanup(ctx, "fixture", r.ID, "cmd-1", map[int]string{0: EntryCleaned})); again.Revision != c1.Revision {
+	if again := ok(t)(s.SettleCleanup(ctx, "fixture", r.ID, "cmd-1", CleanupBySigned, map[int]string{0: EntryCleaned})); again.Revision != c1.Revision {
 		t.Fatalf("a repeated settling raised the revision: %+v", again)
 	}
 	// A retry: the secret checked absent; the PIN guess still the person's.
@@ -167,10 +167,10 @@ func TestCleanupSettlesByEntry(t *testing.T) {
 		t.Fatalf("the retry's tries: %d", c2.Tries)
 	}
 	// The first command can't settle the second's crossing.
-	if _, err := s.SettleCleanup(ctx, "fixture", r.ID, "cmd-1", map[int]string{1: EntryAbsent}); code(err) != "stale" {
+	if _, err := s.SettleCleanup(ctx, "fixture", r.ID, "cmd-1", CleanupBySigned, map[int]string{1: EntryAbsent}); code(err) != "stale" {
 		t.Fatalf("an earlier command settling a later crossing: %v", err)
 	}
-	c2 = ok(t)(s.SettleCleanup(ctx, "fixture", r.ID, "cmd-2", map[int]string{1: EntryAbsent}))
+	c2 = ok(t)(s.SettleCleanup(ctx, "fixture", r.ID, "cmd-2", CleanupBySigned, map[int]string{1: EntryAbsent}))
 	if c2.State != LedgerCleanupCrossed || !c2.Pending() || c2.Entries[2].State != EntryPending {
 		t.Fatalf("after the second cleanup: %+v", c2)
 	}
@@ -192,20 +192,20 @@ func TestCleanupSettlesByEntry(t *testing.T) {
 	for want, outcome := range map[string]string{LedgerCleaned: EntryCleaned, LedgerAbsent: EntryAbsent} {
 		x := unknownRow(t, s, alice, "x-"+want, keyEntry(key("x-"+want)))
 		ok(t)(s.CrossCleanup(ctx, cross(alice, x, "cmd-x-"+want)))
-		if x = ok(t)(s.SettleCleanup(ctx, "fixture", x.ID, "cmd-x-"+want, map[int]string{0: outcome})); x.State != want || x.Pending() {
+		if x = ok(t)(s.SettleCleanup(ctx, "fixture", x.ID, "cmd-x-"+want, CleanupBySigned, map[int]string{0: outcome})); x.State != want || x.Pending() {
 			t.Fatalf("all %s: %+v", outcome, x)
 		}
-		if again := ok(t)(s.SettleCleanup(ctx, "fixture", x.ID, "cmd-x-"+want, map[int]string{0: outcome})); again.Revision != x.Revision {
+		if again := ok(t)(s.SettleCleanup(ctx, "fixture", x.ID, "cmd-x-"+want, CleanupBySigned, map[int]string{0: outcome})); again.Revision != x.Revision {
 			t.Fatal("settling a settled row again raised its revision")
 		}
 	}
 	// An entry index that isn't the row's, and an outcome that isn't the provider's word.
 	y := unknownRow(t, s, alice, "y", keyEntry(key("y")))
 	ok(t)(s.CrossCleanup(ctx, cross(alice, y, "cmd-y")))
-	if _, err := s.SettleCleanup(ctx, "fixture", y.ID, "cmd-y", map[int]string{3: EntryCleaned}); code(err) != "bad_request" {
+	if _, err := s.SettleCleanup(ctx, "fixture", y.ID, "cmd-y", CleanupBySigned, map[int]string{3: EntryCleaned}); code(err) != "bad_request" {
 		t.Fatalf("an index past the row's entries: %v", err)
 	}
-	if _, err := s.SettleCleanup(ctx, "fixture", y.ID, "cmd-y", map[int]string{0: EntryManualDone}); code(err) != "bad_request" {
+	if _, err := s.SettleCleanup(ctx, "fixture", y.ID, "cmd-y", CleanupBySigned, map[int]string{0: EntryManualDone}); code(err) != "bad_request" {
 		t.Fatalf("manual-done as a cleanup's outcome: %v", err)
 	}
 }
@@ -343,7 +343,7 @@ func TestLedgerUpgradeFromSchema3(t *testing.T) {
 	}
 	// The crossing made before the upgrade has no command on record: a settling under any command
 	// is refused (stale), and the row stays crossed for its next try or the person.
-	if _, err = s.SettleCleanup(ctx, "fixture", crossed.ID, "cmd-c", map[int]string{0: EntryCleaned}); code(err) != "stale" {
+	if _, err = s.SettleCleanup(ctx, "fixture", crossed.ID, "cmd-c", CleanupBySigned, map[int]string{0: EntryCleaned}); code(err) != "stale" {
 		t.Fatalf("settling a crossing from before the upgrade: %v", err)
 	}
 	ok(t)(s.CrossCleanup(ctx, cross(alice, state(t, s, crossed.ID), "cmd-c2")))
@@ -701,7 +701,7 @@ func runInterleaving(t *testing.T, shape string, restart bool, order []int) {
 					removedWhile = true
 				}
 				delete(live, shared)
-				ok(t)(s.SettleCleanup(ctx, "fixture", crossed.ID, "cmd-cleanup", map[int]string{0: EntryCleaned}))
+				ok(t)(s.SettleCleanup(ctx, "fixture", crossed.ID, "cmd-cleanup", CleanupBySigned, map[int]string{0: EntryCleaned}))
 			}
 		}
 	}
@@ -737,5 +737,69 @@ func runInterleaving(t *testing.T, shape string, restart bool, order []int) {
 		if !final.Pending() || holdsLive(shared) {
 			t.Fatalf("left %s, pending %v, the key held %v", final.State, final.Pending(), holdsLive(shared))
 		}
+	}
+}
+
+// A crossing record names its command's kind as well as its ID: an operator's order and a signed
+// command whose IDs are equal (the two domains overlap) are never each other's retry, in the
+// crossing, the settling or manual-done (review repair).
+func TestCleanupRecordsAreTypedByKind(t *testing.T) {
+	f := newFixture(t, true)
+	s, ctx := f.svc.Store, context.Background()
+	a := newPerson("person-a", "user-a")
+	if status, out := f.bind(a); status != 200 {
+		t.Fatalf("bind: %d %v", status, out)
+	}
+	pa := ledgerPerson{iss, a.sub, a.keys.UserID}
+	r := unknownRow(t, s, pa, "o", keyEntry(key("o")))
+	o, err := s.OrderCleanupFor(ctx, iss, a.sub, r.ID, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	asOrder := CleanupCross{Network: "fixture", Row: r.ID, Revision: o.Revision, Command: o.ID, Iss: iss, Sub: a.sub, Order: o.ID}
+	crossed := ok(t)(s.CrossCleanup(ctx, asOrder))
+	if crossed.CleanupBy != CleanupByOrder || crossed.CleanupCommand != o.ID {
+		t.Fatalf("the order's crossing: %+v", crossed)
+	}
+	// A signed command carrying the order's ID, at the revision the order named: not its retry.
+	asSigned := asOrder
+	asSigned.Order = ""
+	if _, err := s.CrossCleanup(ctx, asSigned); code(err) != "revision" {
+		t.Fatalf("a signed command posing as the order's retry: %v", err)
+	}
+	if _, err := s.SettleCleanup(ctx, "fixture", r.ID, o.ID, CleanupBySigned, map[int]string{0: EntryCleaned}); code(err) != "stale" {
+		t.Fatalf("a signed command settling the order's crossing: %v", err)
+	}
+	// The order's own retry is answered as it stands (no try spent).
+	if again := ok(t)(s.CrossCleanup(ctx, asOrder)); again.Revision != crossed.Revision || again.Tries != 1 {
+		t.Fatalf("the order's retry: %+v", again)
+	}
+	settled := ok(t)(s.SettleCleanup(ctx, "fixture", r.ID, o.ID, CleanupByOrder, map[int]string{0: EntryCleaned}))
+	if settled.State != LedgerCleaned {
+		t.Fatalf("the order's settling: %+v", settled)
+	}
+
+	// The other way: a signed command's crossing, and an "order" with its ID.
+	r2 := unknownRow(t, s, pa, "s", keyEntry(key("s")))
+	signed := cross(pa, r2, "order-0123456789abcdef0123456789abcdef")
+	c2 := ok(t)(s.CrossCleanup(ctx, signed))
+	if c2.CleanupBy != CleanupBySigned {
+		t.Fatalf("a signed crossing's kind: %+v", c2)
+	}
+	posing := signed
+	posing.Order = signed.Command
+	if _, err := s.CrossCleanup(ctx, posing); code(err) != "revision" {
+		t.Fatalf("an order posing as the signed command's retry: %v", err)
+	}
+	if _, err := s.SettleCleanup(ctx, "fixture", r2.ID, signed.Command, CleanupByOrder, map[int]string{0: EntryCleaned}); code(err) != "stale" {
+		t.Fatalf("an order settling a signed crossing: %v", err)
+	}
+	if again := ok(t)(s.CrossCleanup(ctx, signed)); again.Revision != c2.Revision || again.Tries != 1 {
+		t.Fatalf("the signed command's own retry: %+v", again)
+	}
+	// manual-done is a signed command's only, and so is its record.
+	done := ok(t)(s.ManualDone(ctx, ManualReq{Network: "fixture", Row: r2.ID, Revision: c2.Revision, Command: "cmd-done-0000000001", Iss: iss, Sub: a.sub}))
+	if done.CleanupBy != CleanupBySigned {
+		t.Fatalf("manual-done's kind: %+v", done)
 	}
 }

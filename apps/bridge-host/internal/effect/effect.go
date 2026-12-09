@@ -126,6 +126,10 @@ type Permit struct {
 	// LedgerRow is the ledger row a cleanup acts on (3c-2b): the gate passes its effects only
 	// while that row is crossed into cleanup by this permit's command.
 	LedgerRow string
+	// ByOrder says the permit is an operator's order's (its CommandID the order's ID), not a
+	// signed command's: the two IDs' domains overlap, so a cleanup's crossing record is matched on
+	// both (3c-2b review repair).
+	ByOrder bool
 }
 
 // Account is an account's own session, for a read that runs under no command (receiving,

@@ -58,7 +58,7 @@ func cross(p ledgerPerson, r *LedgerRow, command string) CleanupCross {
 
 // undo4 takes a store back from schema 4 to 3 (the upgrade tests).
 var undo4 = []string{`DROP TABLE trust_ledger_order`, `DROP INDEX trust_ledger_row_person_seq`,
-	`ALTER TABLE trust_ledger_row DROP COLUMN cleanup_command`, `ALTER TABLE trust_ledger_row DROP COLUMN pending_since`,
+	`ALTER TABLE trust_ledger_row DROP COLUMN cleanup_command`, `ALTER TABLE trust_ledger_row DROP COLUMN cleanup_by`, `ALTER TABLE trust_ledger_row DROP COLUMN pending_since`,
 	`ALTER TABLE trust_ledger_entry DROP COLUMN cleanup_seq`}
 
 func ok(t *testing.T) func(*LedgerRow, error) *LedgerRow {
@@ -248,7 +248,7 @@ func TestLedgerInstallAgainstCleanup(t *testing.T) {
 		t.Fatalf("an install against a crossed cleanup: %v", err)
 	}
 	// Settled, the key is free: the install goes on.
-	ok(t)(s.SettleCleanup(ctx, "fixture", lost.ID, "cmd-clean-1", map[int]string{0: EntryCleaned}))
+	ok(t)(s.SettleCleanup(ctx, "fixture", lost.ID, "cmd-clean-1", CleanupBySigned, map[int]string{0: EntryCleaned}))
 	r := ok(t)(s.BeginInstall(ctx, Begin{LoginEffect: effect(alice, "again", nil), LoginID: "acct", Origin: OriginMade, Session: sessionEntry(key("s"))}))
 	// The other way: a cleanup holding a key an installing row holds is refused.
 	ok(t)(s.RecordLoginEffect(ctx, effect(alice, "third", &EntrySpec{Kind: "fixture-key", Step: "fixture/login-key", Policy: PolicyConfirmed, Identity: shared})))

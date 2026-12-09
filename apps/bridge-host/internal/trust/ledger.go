@@ -213,14 +213,14 @@ func nowMs() int64 { return time.Now().UnixMilli() }
 
 const rowColumns = `id, seq, generation, revision, iss, sub, user_id, network, kind, login_session, command_id,
 	login_id, state, crossed, step, origin, fingerprint, base_row, base_revision, tries, deadline, created_at, updated_at,
-	disconnect_command, cleanup_command, pending_since`
+	disconnect_command, cleanup_command, cleanup_by, pending_since`
 
 func scanRow(row interface{ Scan(...any) error }) (*LedgerRow, error) {
 	var r LedgerRow
 	err := row.Scan(&r.ID, &r.Seq, &r.Generation, &r.Revision, &r.Iss, &r.Sub, &r.UserID, &r.Network, &r.Kind,
 		&r.LoginSession, &r.CommandID, &r.LoginID, &r.State, &r.Crossed, &r.Step, &r.Origin, &r.Fingerprint,
 		&r.Base.Row, &r.Base.Revision, &r.Tries, &r.Deadline, &r.CreatedAt, &r.UpdatedAt, &r.DisconnectCommand,
-		&r.CleanupCommand, &r.PendingSince)
+		&r.CleanupCommand, &r.CleanupBy, &r.PendingSince)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrLedgerNotFound
 	}
@@ -385,10 +385,10 @@ func (s *Store) save(ctx context.Context, r *LedgerRow) error {
 	}
 	res, err := s.db.Exec(ctx, `UPDATE trust_ledger_row SET revision=revision+1, login_id=$3, state=$4, crossed=$5, step=$6,
 		origin=$7, fingerprint=$8, base_row=$9, base_revision=$10, tries=$11, updated_at=$12, disconnect_command=$13,
-		cleanup_command=$14, pending_since=$15
+		cleanup_command=$14, pending_since=$15, cleanup_by=$16
 		WHERE id=$1 AND revision=$2`,
 		r.ID, r.Revision, r.LoginID, r.State, r.Crossed, r.Step, r.Origin, r.Fingerprint, r.Base.Row, r.Base.Revision,
-		r.Tries, r.UpdatedAt, r.DisconnectCommand, r.CleanupCommand, r.PendingSince)
+		r.Tries, r.UpdatedAt, r.DisconnectCommand, r.CleanupCommand, r.PendingSince, r.CleanupBy)
 	if err != nil {
 		return err
 	}

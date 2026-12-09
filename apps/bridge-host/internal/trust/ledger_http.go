@@ -235,7 +235,14 @@ func (s *Service) handleCleanupSettle(r *http.Request, req *LedgerRequest) (*Led
 		}
 		results[idx] = v
 	}
-	return s.Store.SettleCleanup(r.Context(), req.Network, req.Row, req.CommandID, results)
+	by := CleanupBySigned
+	if req.Order != "" {
+		if req.Order != req.CommandID {
+			return nil, ErrLedgerBadRequest
+		}
+		by = CleanupByOrder
+	}
+	return s.Store.SettleCleanup(r.Context(), req.Network, req.Row, req.CommandID, by, results)
 }
 
 func (s *Service) handleManualDone(r *http.Request, req *LedgerRequest) (*LedgerRow, error) {

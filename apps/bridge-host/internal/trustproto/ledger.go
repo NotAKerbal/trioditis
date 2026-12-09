@@ -49,6 +49,14 @@ const (
 	PolicyNone       = "none"
 )
 
+// What crossed or settled a row by a ledger command (LedgerRow.CleanupBy): a person's signed
+// command, or an operator's order. An order's ID and a signed command's ID live in different
+// domains, so a record is matched on both.
+const (
+	CleanupBySigned = "signed"
+	CleanupByOrder  = "order"
+)
+
 // Row kinds: an account's row; a registration after install that keeps an id (3c-2b).
 const (
 	RowKindAccount = "account"
@@ -134,6 +142,9 @@ type LedgerRow struct {
 	// CleanupCommand is the ledger command (a cleanup, or manual-done) that last crossed or settled
 	// the row (3c-2b): a cleanup's settling names it, so only that cleanup settles its crossing.
 	CleanupCommand string `json:"cleanupCommand,omitempty"`
+	// CleanupBy is what that command is (CleanupBySigned or CleanupByOrder): the record names a
+	// command of one kind, and is never another kind's, whatever its ID (3c-2b review repair).
+	CleanupBy string `json:"cleanupBy,omitempty"`
 	// PendingSince is when the row became pending (Unix milliseconds), 0 while it isn't.
 	PendingSince int64 `json:"pendingSince,omitempty"`
 }

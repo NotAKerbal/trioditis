@@ -506,3 +506,44 @@ func TestACleanupResumesAfterAHostDatabaseRestore(t *testing.T) {
 		t.Fatalf("a settled C changed something: %+v", r)
 	}
 }
+
+// A signed command can't pose as an operator's order (review repair, P2): the order's ID, which
+// bridge-cleanup prints, is a valid signed command ID too. An order crosses a row and its removal is
+// refused; the row's owner then signs a cleanup whose command ID is the order's, naming the revision
+// the order named: refused at admission (the crossing is the order's, not this command's), nothing
+// reaching the provider and no try spent; the row stays the order's.
+func TestASignedCommandCantPoseAsAnOrder(t *testing.T) {
+	shortLedger(t, 300*time.Millisecond)
+	wait := testconnector.CleanupWait
+	testconnector.CleanupWait = time.Second
+	t.Cleanup(func() { testconnector.CleanupWait = wait })
+	g := startGated(t)
+	t.Cleanup(ledger.Process().Wait)
+	ctx := context.Background()
+	old, sid := g.supersede()
+	g.prov.Set("fail-cleanup", true)
+	o, err := g.trust.ledger.OrderCleanupFor(ctx, coreIss, g.alice.sub, old.ID, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the order's crossing", 15*time.Second, func() bool {
+		r := g.rowByID(old.ID)
+		return r.State == trust.LedgerCleanupCrossed && r.CleanupBy == trust.CleanupByOrder && r.CleanupCommand == o.ID
+	})
+	time.Sleep(2 * time.Second) // its refused removal answered and settled (nothing settled)
+	g.prov.Set("fail-cleanup", false)
+	crossed := g.rowByID(old.ID)
+	removals := g.cleanups("cleanup")
+
+	posing := g.trust.newCommand(g.alice, command.KindLoginCleanup)
+	posing.CommandID, posing.Network, posing.Row, posing.Revision = o.ID, ledgerNet, old.ID, o.Revision
+	if status, body := g.command(g.trust.signed(t, g.alice, posing, signedOpts{})); status != http.StatusConflict {
+		t.Fatalf("a signed command posing as the order: %d %s", status, body)
+	}
+	time.Sleep(300 * time.Millisecond)
+	r := g.rowByID(old.ID)
+	if r.Revision != crossed.Revision || r.Tries != crossed.Tries || r.CleanupBy != trust.CleanupByOrder ||
+		g.cleanups("cleanup") != removals || !g.prov.Holds("session:"+sid) {
+		t.Fatalf("the posing command changed something: %+v, %d removals", r, g.cleanups("cleanup")-removals)
+	}
+}
