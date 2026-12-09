@@ -62,11 +62,11 @@ var Acts = map[string]bool{"send": true, "edit": true, "react": true, "redact": 
 type Provider struct {
 	Dir string
 
-	mu       sync.Mutex
+	mu sync.Mutex
 	// pub serializes publication: a snapshot is taken and written to Dir/state.json under it, so
 	// state.json only ever moves forward, one whole snapshot at a time (two recorders at once could
 	// otherwise rename an older snapshot last, or interleave their writes in the temp file).
-	pub sync.Mutex
+	pub      sync.Mutex
 	records  []Record
 	nextConn int
 	conns    map[int]*conn
